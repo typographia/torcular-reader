@@ -4,3 +4,6 @@ vendor/torcular-web/examples/pkg/
 node_modules/
 .DS_Store
 *.log
+samples/redacted.pdf
+samples/underline.pdf
+samples/imported.pdf
