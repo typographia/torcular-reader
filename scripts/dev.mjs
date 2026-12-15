@@ -23,17 +23,27 @@ const types = {
 createServer(async (request, response) => {
   try {
     const url = new URL(request.url, `http://${request.headers.host}`);
-    let path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');
+    // Work in POSIX separators so `/` (and Windows' `\`) both resolve, then
+    // let `join`/`normalize` put the platform separators back.
+    let path = decodeURIComponent(url.pathname);
     if (path.endsWith('/')) {
       path += 'index.html';
     }
-    const file = join(root, path);
-    if (!file.startsWith(root)) {
+    path = normalize(path).replace(/^([/\\])+/, '');
+    if (path.split(/[/\\]/).includes('..')) {
       response.writeHead(403).end('forbidden');
       return;
     }
+    let file = join(root, path);
     const info = await stat(file);
-    const body = await readFile(info.isDirectory() ? join(file, 'index.html') : file);
+    if (info.isDirectory()) {
+      file = join(file, 'index.html');
+    }
+    if (!resolve(file).startsWith(root)) {
+      response.writeHead(403).end('forbidden');
+      return;
+    }
+    const body = await readFile(file);
     response.writeHead(200, {
       'content-type': types[extname(file)] || 'application/octet-stream',
       'cache-control': 'no-store',
