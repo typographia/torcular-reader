@@ -18,6 +18,7 @@ const arg = (name, fallback) => {
 const url = arg('url', 'http://localhost:8080/?file=samples/tricky.pdf');
 const waitMs = Number(arg('wait', 8000));
 const act = arg('act', '');
+const saveBytes = arg('save-bytes', '');
 const extraArgs = args.reduce((all, value, index) => {
   if (value === '--chrome-arg' && args[index + 1]) {
     all.push(args[index + 1]);
@@ -132,10 +133,21 @@ try {
       hits: document.getElementById('hits')?.textContent || '',
       hitBoxes: document.querySelectorAll('.hit-layer .hit').length,
       outlineRows: document.querySelectorAll('#outline .row').length,
+      reader: window.__reader?.report?.() || null,
     })`,
     returnByValue: true,
   });
   const state = JSON.parse(result.value);
+
+  if (saveBytes) {
+    const { result: encoded } = await cdp.send('Runtime.evaluate', {
+      expression: 'window.__reader?.bytes?.() || ""',
+      returnByValue: true,
+    });
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(saveBytes, Buffer.from(encoded.value || '', 'base64'));
+    console.log(`saved-bytes -> ${saveBytes}`);
+  }
 
   const problems = cdp.events
     .filter((event) => event.method === 'Log.entryAdded' && event.params.entry.level === 'error')

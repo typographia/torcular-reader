@@ -31,6 +31,7 @@ const ui = {
   thumbs: document.getElementById('thumbs'),
   toggleOutline: document.getElementById('toggle-outline'),
   toggleThumbs: document.getElementById('toggle-thumbs'),
+  saveForm: document.getElementById('save-form'),
   renderer: document.getElementById('renderer'),
   status: document.getElementById('status'),
 };
@@ -49,6 +50,14 @@ const state = {
   observer: null,
   thumbnails: new Map(),
   outline: [],
+  fields: [],
+  assignments: new Map(),
+  savedBytes: 0,
+  pointSizes: [],
+  file: null,
+  editing: false,
+  pendingSave: null,
+  reopenTo: 1,
 };
 
 // ---------------------------------------------------------------- worker I/O
@@ -77,6 +86,12 @@ worker.addEventListener('message', (event) => {
     case 'thumbnail':
       onThumbnail(message);
       break;
+    case 'form-fields':
+      onFormFields(message);
+      break;
+    case 'saved':
+      onSaved(message);
+      break;
     case 'error':
       setStatus(`error: ${message.message}`);
       console.error(message.message);
@@ -99,9 +114,14 @@ function openFile(file) {
   const id = ++state.id;
   resetViewer();
   state.pages = 0;
+  state.file = file;
+  state.editing = false;
+  state.pendingSave = null;
   ui.empty.hidden = true;
   setStatus('opening…');
   ui.renderer.textContent = '—';
+  // Range loading keeps big files cheap; editing needs the whole file, so a
+  // save reopens the same source without the range reader (see saveForm).
   post({ type: 'open-file', id, file, ranged: true });
 }
 
@@ -117,7 +137,13 @@ function onReady(message) {
   setStatus('');
   buildOutline();
   post({ type: 'sizes', id: state.id, dpi: BASE_DPI });
-  focusPage(1);
+  post({ type: 'form-fields', id: state.id });
+  focusPage(state.reopenTo || 1);
+  if (state.pendingSave) {
+    const assignments = state.pendingSave;
+    state.pendingSave = null;
+    post({ type: 'save', id: state.id, assignments, incremental: true });
+  }
 }
 
 function onSizes(message) {
@@ -125,7 +151,12 @@ function onSizes(message) {
     return;
   }
   state.sizes = message.sizes;
+  state.pointSizes = message.sizes.map(([width, height]) => [
+    (width * 72) / BASE_DPI,
+    (height * 72) / BASE_DPI,
+  ]);
   buildPages();
+  buildFormOverlays();
   observePages();
   focusPage(1);
 }
@@ -358,6 +389,195 @@ function paintHits(index) {
   }
 }
 
+// --------------------------------------------------------------------- forms
+
+function onFormFields(message) {
+  if (message.id !== state.id) {
+    return;
+  }
+  state.fields = message.fields || [];
+  buildFormOverlays();
+}
+
+function buildFormOverlays() {
+  for (const entry of state.entries) {
+    entry.formLayer?.replaceChildren();
+  }
+  if (!state.fields.length) {
+    return;
+  }
+  for (const field of state.fields) {
+    const nodes = field.widgets?.length
+      ? field.widgets
+      : field.rect
+        ? [{ rect: field.rect, page: 1, onState: null, currentState: null }]
+        : [];
+    for (const widget of nodes) {
+      const index = (widget.page || 1) - 1;
+      const entry = state.entries[index];
+      if (!entry) {
+        continue;
+      }
+      if (!entry.formLayer) {
+        entry.formLayer = document.createElement('div');
+        entry.formLayer.className = 'form-layer';
+        entry.el.append(entry.formLayer);
+      }
+      const node = makeWidget(field, widget, index);
+      if (node) {
+        entry.formLayer.append(node);
+      }
+    }
+  }
+}
+
+function widgetKind(field) {
+  const type = (field.fieldType || '').toLowerCase();
+  if (type.includes('signature')) {
+    return 'signature';
+  }
+  if (type.includes('button') || type.includes('check') || type.includes('radio')) {
+    return 'button';
+  }
+  if (type.includes('choice') || type.includes('combo') || type.includes('list')) {
+    return 'choice';
+  }
+  return 'text';
+}
+
+/// The widget box in display space (points, top-left origin).  The engine
+/// sends `displayRect` for a placed widget; fall back to converting the
+/// user-space `left/bottom/right/top` rect when it is absent.
+function displayBox(widget, field, pageHeight) {
+  if (widget.displayRect) {
+    const { left, top, width, height } = widget.displayRect;
+    return [left, top, width, height];
+  }
+  const rect = widget.rect || field.rect;
+  if (!rect) {
+    return [0, 0, 0, 0];
+  }
+  if (Array.isArray(rect)) {
+    return [rect[0], pageHeight - rect[3], rect[2] - rect[0], rect[3] - rect[1]];
+  }
+  return [rect.left, pageHeight - rect.top, rect.right - rect.left, rect.top - rect.bottom];
+}
+
+function makeWidget(field, widget, pageIndex) {
+  const kind = widgetKind(field);
+  if (kind === 'signature') {
+    return null;
+  }
+  const [, pageHeight] = state.pointSizes[pageIndex] || [612, 792];
+  const [left, top, width, height] = displayBox(widget, field, pageHeight);
+  const scale = (BASE_DPI / 72) * state.zoom;
+
+  let node;
+  if (kind === 'choice') {
+    node = document.createElement('select');
+    const labels = field.optionLabels?.length ? field.optionLabels : field.options || [];
+    const values = field.options?.length ? field.options : labels;
+    labels.forEach((label, index) => {
+      const option = document.createElement('option');
+      option.value = values[index] ?? label;
+      option.textContent = label;
+      node.append(option);
+    });
+    const selected = field.selectedIndices?.[0];
+    if (typeof selected === 'number' && selected >= 0) {
+      node.selectedIndex = selected;
+    } else if (field.value) {
+      node.value = field.value;
+    }
+  } else if (kind === 'button') {
+    const isCheckbox = (widget.onState || '').trim() !== '' && !(field.fieldType || '').toLowerCase().includes('radio');
+    node = document.createElement('input');
+    node.type = isCheckbox ? 'checkbox' : 'radio';
+    node.name = field.name;
+    const onState = (widget.onState || '').trim();
+    const current = (widget.currentState || '').trim();
+    node.checked = !!onState && onState === current;
+    node.dataset.onState = onState;
+    if (!isCheckbox) {
+      node.dataset.radio === undefined;
+      node.value = onState;
+    }
+  } else {
+    node = document.createElement('input');
+    node.type = 'text';
+    node.value = field.value ?? '';
+    if (field.maxLen) {
+      node.maxLength = field.maxLen;
+    }
+  }
+
+  node.classList.add('widget');
+  if (field.readOnly) {
+    node.disabled = true;
+  }
+  node.style.left = `${left * scale}px`;
+  node.style.top = `${top * scale}px`;
+  node.style.width = `${Math.max(4, width * scale)}px`;
+  node.style.height = `${Math.max(4, height * scale)}px`;
+  node.title = field.name;
+
+  node.addEventListener('change', () => {
+    commitAssignment(field, node);
+  });
+  node.addEventListener('blur', () => {
+    commitAssignment(field, node);
+  });
+  return node;
+}
+
+function commitAssignment(field, node) {
+  let value;
+  if (node.type === 'checkbox' || node.type === 'radio') {
+    value = node.checked ? node.dataset.onState || node.value : 'Off';
+  } else {
+    value = node.value;
+  }
+  state.assignments.set(field.name, value);
+  setStatus(`${state.assignments.size} change${state.assignments.size === 1 ? '' : 's'}`);
+}
+
+function saveForm() {
+  if (!state.pages) {
+    return;
+  }
+  const assignments = [...state.assignments.entries()].map(([name, value]) => ({ name, value }));
+  if (!assignments.length) {
+    setStatus('nothing to save');
+    return;
+  }
+  if (!state.editing) {
+    // The engine refuses to save a document opened through the range reader;
+    // reopen the same file with the full bytes, then replay the edits.
+    state.reopenTo = state.current;
+    state.editing = true;
+    state.pendingSave = assignments;
+    setStatus('reloading for editing…');
+    post({ type: 'open-file', id: state.id, file: state.file, ranged: false, editing: true });
+    return;
+  }
+  setStatus('saving…');
+  post({ type: 'save', id: state.id, assignments, incremental: true });
+}
+
+function onSaved(message) {
+  state.lastBytes = message.bytes || null;
+  state.savedBytes = message.bytes?.byteLength || 0;
+  setStatus(`saved ${Math.round(state.savedBytes / 1024)} KB`);
+  if (message.bytes) {
+    const blob = new Blob([message.bytes], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'filled.pdf';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+}
 // ------------------------------------------------------------------ outline
 
 function buildOutline() {
@@ -515,6 +735,7 @@ ui.page.addEventListener('change', () => focusPage(Number(ui.page.value) || 1));
 ui.zoomIn.addEventListener('click', () => setZoom(state.zoom * 1.25));
 ui.zoomOut.addEventListener('click', () => setZoom(state.zoom / 1.25));
 ui.fit.addEventListener('click', fitWidth);
+ui.saveForm.addEventListener('click', saveForm);
 
 ui.toggleOutline.addEventListener('click', () => {
   const open = ui.outline.hidden;
@@ -603,3 +824,25 @@ async function openFromQuery() {
 }
 
 openFromQuery();
+// Test hook: the headless smoke test reads this instead of scraping the DOM.
+window.__reader = {
+  report: () => ({
+    pages: state.pages,
+    fields: state.fields.length,
+    widgets: document.querySelectorAll('.form-layer input, .form-layer select').length,
+    assignments: [...state.assignments.entries()],
+    savedBytes: state.savedBytes,
+    renderer: ui.renderer.textContent,
+  }),
+  save: saveForm,
+  bytes: () => {
+    if (!state.lastBytes) return '';
+    const bytes = new Uint8Array(state.lastBytes);
+    let text = '';
+    for (let index = 0; index < bytes.length; index += 0x8000) {
+      text += String.fromCharCode.apply(null, bytes.subarray(index, index + 0x8000));
+    }
+    return btoa(text);
+  },
+  fill: (name, value) => state.assignments.set(name, value),
+};

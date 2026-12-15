@@ -54,6 +54,10 @@ engine's own demo load the same artefact.
 - find in document with per-page highlight boxes and Enter/Shift+Enter cycling
 - contents tree from `/Outlines`, page thumbnails on demand
 - the badge in the toolbar reports the render path the engine actually used
+- AcroForm overlay: text, checkbox/radio and choice widgets are placed on the
+  page and filled in place; Save reopens the file without the range reader
+  (the engine needs the full bytes to edit), replays the edits and downloads
+  an incrementally saved PDF
 
 ## Next
 
