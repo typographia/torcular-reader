@@ -36,6 +36,8 @@ const ui = {
   signatures: document.getElementById('signatures'),
   toggleNotes: document.getElementById('toggle-notes'),
   toggleSignatures: document.getElementById('toggle-signatures'),
+  inkToggle: document.getElementById('ink-toggle'),
+  highlightButton: document.getElementById('highlight-selection'),
   xfdfOut: document.getElementById('xfdf-out'),
   xfdfIn: document.getElementById('xfdf-in'),
   xfdfFile: document.getElementById('xfdf-file'),
@@ -65,10 +67,14 @@ const state = {
   editing: false,
   pendingSave: null,
   pendingXfdf: null,
+  pendingAnnotate: null,
   reopenTo: 1,
   signatures: [],
   annotations: [],
   links: new Map(),
+  saveKind: 'form',
+  inkMode: false,
+  inkStroke: null,
 };
 
 // ---------------------------------------------------------------- worker I/O
@@ -182,7 +188,14 @@ function onReady(message) {
   if (state.pendingXfdf) {
     const xml = state.pendingXfdf;
     state.pendingXfdf = null;
+    state.saveKind = 'xfdf';
     post({ type: 'xfdf-in', id: state.id, xml });
+  }
+  if (state.pendingAnnotate) {
+    const message = state.pendingAnnotate;
+    state.pendingAnnotate = null;
+    state.saveKind = 'annotate';
+    post({ ...message, id: state.id });
   }
 }
 
@@ -543,6 +556,160 @@ function renderSignatures() {
     ui.signatures.append(row);
   }
 }
+// ----------------------------------------------------------------- annotate
+
+// Display-space points are what the engine's annotations()/links()/widgets
+// already report, so the reader converts from CSS pixels only once: the
+// page's point size divided by its CSS size (uniform, rotation already baked
+// into the page box).
+function displayPoint(pageIndex, clientX, clientY) {
+  const entry = state.entries[pageIndex];
+  const rect = entry.el.getBoundingClientRect();
+  const [pointWidth, pointHeight] = state.pointSizes[pageIndex] || [612, 792];
+  const x = ((clientX - rect.left) / rect.width) * pointWidth;
+  const y = ((clientY - rect.top) / rect.height) * pointHeight;
+  return [x, y];
+}
+
+function sendAnnotate(message) {
+  // If the document came from the range reader, the engine refuses edits:
+  // reopen with the full bytes first and replay the annotation.
+  if (!state.editing) {
+    state.pendingAnnotate = message;
+    state.reopenTo = state.current;
+    state.editing = true;
+    setStatus('reloading for editing…');
+    post({ type: 'open-file', id: state.id, file: state.file, ranged: false, editing: true });
+    return;
+  }
+  state.saveKind = 'annotate';
+  setStatus('adding annotation…');
+  post({ ...message, id: state.id });
+}
+
+function highlightSelection() {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) {
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  const rectsByPage = new Map();
+  for (const entry of state.entries) {
+    const pageIndex = Number(entry.el.dataset.page) - 1;
+    const pageRect = entry.el.getBoundingClientRect();
+    for (const client of range.getClientRects()) {
+      const left = Math.max(client.left, pageRect.left);
+      const top = Math.max(client.top, pageRect.top);
+      const right = Math.min(client.right, pageRect.right);
+      const bottom = Math.min(client.bottom, pageRect.bottom);
+      if (right - left < 1 || bottom - top < 1) {
+        continue;
+      }
+      const [x0, y0] = displayPoint(pageIndex, left, top);
+      const [x1, y1] = displayPoint(pageIndex, right, bottom);
+      const list = rectsByPage.get(pageIndex) || [];
+      list.push([x0, y0, x1 - x0, y1 - y0]);
+      rectsByPage.set(pageIndex, list);
+    }
+  }
+  if (!rectsByPage.size) {
+    setStatus('select text first');
+    return;
+  }
+  const [pageIndex, rects] = [...rectsByPage.entries()][0];
+  ui.highlightButton.hidden = true;
+  sendAnnotate({ type: 'highlight', page: pageIndex + 1, rects, contents: '', incremental: true });
+  selection.removeAllRanges();
+}
+
+function showHighlightButton() {
+  const selection = window.getSelection();
+  if (state.inkMode || !selection || selection.isCollapsed || !selection.toString().trim()) {
+    ui.highlightButton.hidden = true;
+    return;
+  }
+  const range = selection.getRangeAt(0);
+  const rect = range.getBoundingClientRect();
+  if (!rect.width && !rect.height) {
+    ui.highlightButton.hidden = true;
+    return;
+  }
+  ui.highlightButton.hidden = false;
+  ui.highlightButton.style.left = `${Math.min(window.innerWidth - 90, rect.left + rect.width / 2 - 40)}px`;
+  ui.highlightButton.style.top = `${Math.max(8, rect.top - 34)}px`;
+}
+
+document.addEventListener('mouseup', () => setTimeout(showHighlightButton, 0));
+document.addEventListener('selectionchange', () => setTimeout(showHighlightButton, 0));
+ui.highlightButton.addEventListener('click', (event) => {
+  event.preventDefault();
+  highlightSelection();
+});
+
+function setInkMode(on) {
+  state.inkMode = on;
+  ui.inkToggle.setAttribute('aria-pressed', String(on));
+  ui.viewer.classList.toggle('ink-mode', on);
+  if (on) {
+    ui.highlightButton.hidden = true;
+  }
+}
+ui.inkToggle.addEventListener('click', () => setInkMode(!state.inkMode));
+
+ui.viewer.addEventListener('pointerdown', (event) => {
+  if (!state.inkMode || !state.pages || event.button !== 0) {
+    return;
+  }
+  const pageEl = event.target.closest?.('.page');
+  if (!pageEl) {
+    return;
+  }
+  event.preventDefault();
+  const pageIndex = Number(pageEl.dataset.page) - 1;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.classList.add('ink-preview');
+  pageEl.append(svg);
+  state.inkStroke = { pageIndex, points: [displayPoint(pageIndex, event.clientX, event.clientY)], svg };
+  ui.viewer.setPointerCapture?.(event.pointerId);
+});
+
+ui.viewer.addEventListener('pointermove', (event) => {
+  if (!state.inkStroke) {
+    return;
+  }
+  const { pageIndex, points, svg } = state.inkStroke;
+  points.push(displayPoint(pageIndex, event.clientX, event.clientY));
+  const [pointWidth, pointHeight] = state.pointSizes[pageIndex] || [612, 792];
+  svg.setAttribute('viewBox', `0 0 ${pointWidth} ${pointHeight}`);
+  svg.replaceChildren();
+  const polyline = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  polyline.setAttribute('points', points.map(([x, y]) => `${x},${y}`).join(' '));
+  polyline.setAttribute('fill', 'none');
+  polyline.setAttribute('stroke', '#dc2626');
+  polyline.setAttribute('stroke-width', '2');
+  polyline.setAttribute('stroke-linecap', 'round');
+  svg.append(polyline);
+});
+
+ui.viewer.addEventListener('pointerup', () => {
+  if (!state.inkStroke) {
+    return;
+  }
+  const { pageIndex, points, svg } = state.inkStroke;
+  state.inkStroke = null;
+  svg.remove();
+  if (points.length < 2) {
+    return;
+  }
+  sendAnnotate({
+    type: 'ink',
+    page: pageIndex + 1,
+    strokes: [points],
+    color: [0.86, 0.15, 0.15],
+    borderWidth: 2,
+    incremental: true,
+  });
+});
 // ---------------------------------------------------------------------- XFDF
 
 function requestXfdf() {
@@ -758,15 +925,38 @@ function onSaved(message) {
   state.lastBytes = message.bytes || null;
   state.savedBytes = message.bytes?.byteLength || 0;
   setStatus(`saved ${Math.round(state.savedBytes / 1024)} KB`);
-  if (message.bytes) {
-    const blob = new Blob([message.bytes], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'filled.pdf';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  if (!message.bytes) {
+    return;
   }
+  if (state.saveKind === 'annotate') {
+    // The engine returns new bytes; reload the viewer from them so the new
+    // annotation is painted and the document stays editable.
+    reopenBytes(message.bytes);
+    return;
+  }
+  const blob = new Blob([message.bytes], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'filled.pdf';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/// Reopen the document from bytes the engine just produced (after an
+/// annotation was added), keeping the current page and editing rights.
+function reopenBytes(bytes) {
+  const copy = bytes.slice ? bytes.slice() : new Uint8Array(bytes).slice();
+  state.lastBytes = copy;
+  state.saveKind = 'form';
+  const file = new File([copy], 'edited.pdf', { type: 'application/pdf' });
+  state.file = file;
+  state.reopenTo = state.current;
+  state.pendingSave = null;
+  state.pendingXfdf = null;
+  state.pendingAnnotate = null;
+  state.editing = true;
+  post({ type: 'open-file', id: state.id, file, ranged: false, editing: true });
 }
 // ------------------------------------------------------------------ outline
 
@@ -1050,6 +1240,8 @@ window.__reader = {
     xfdfBytes: (state.lastXfdf || '').length,
   }),
   save: saveForm,
+  highlightSelection,
+  addInk: (page, strokes) => sendAnnotate({ type: 'ink', page, strokes, color: [0.86, 0.15, 0.15], borderWidth: 2, incremental: true }),
   xfdfOut: requestXfdf,
   xfdfIn: importXfdf,
   xfdf: () => state.lastXfdf || '',

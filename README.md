@@ -58,6 +58,10 @@ engine's own demo load the same artefact.
   page and filled in place; Save reopens the file without the range reader
   (the engine needs the full bytes to edit), replays the edits and downloads
   an incrementally saved PDF
+- annotation authoring: selecting text shows a Highlight button; the Ink toggle
+  draws strokes on the page. Both go through the engine's dd_highlight /
+  dd_ink (display-space points, rotation-aware inverse mapping) and the
+  viewer reloads the returned bytes so the new mark paints immediately
 - XFDF export and import share the engine's single XFDF implementation;
   import reuses the same reopen-for-editing path as Save
 
