@@ -38,6 +38,7 @@ vendor/torcular-web            git submodule: the engine crate, its worker and t
 git submodule update --init --recursive
 npm run build:wasm -- --workspace ../torcular    # needs wasm-bindgen-cli on PATH
 npm run dev                                      # http://localhost:8080/
+npm run smoke -- --url 'http://localhost:8080/?file=samples/tricky.pdf'
 ```
 
 `build:wasm` writes the package where the engine's worker imports it
