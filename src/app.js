@@ -37,7 +37,12 @@ const ui = {
   toggleNotes: document.getElementById('toggle-notes'),
   toggleSignatures: document.getElementById('toggle-signatures'),
   inkToggle: document.getElementById('ink-toggle'),
-  highlightButton: document.getElementById('highlight-selection'),
+  selectionMenu: document.getElementById('selection-menu'),
+  redactToggle: document.getElementById('redact-toggle'),
+  applyRedact: document.getElementById('apply-redact'),
+  metaOpen: document.getElementById('meta-open'),
+  metaDialog: document.getElementById('meta-dialog'),
+  metaForm: document.getElementById('meta-form'),
   print: document.getElementById('print'),
   xfdfOut: document.getElementById('xfdf-out'),
   xfdfIn: document.getElementById('xfdf-in'),
@@ -76,6 +81,11 @@ const state = {
   saveKind: 'form',
   inkMode: false,
   inkStroke: null,
+  redactMode: false,
+  redactBoxes: new Map(),
+  redactDrag: null,
+  metadata: null,
+  afterReloadStatus: null,
 };
 
 // ---------------------------------------------------------------- worker I/O
@@ -168,6 +178,7 @@ function onReady(message) {
   }
   state.pages = message.pages;
   state.outline = message.outline || [];
+  state.metadata = message.metadata || null;
   state.signatures = message.signatures || [];
   renderSignatures();
   // The range reader path does not verify signatures in its ready message;
@@ -176,7 +187,8 @@ function onReady(message) {
   ui.count.textContent = String(message.pages);
   ui.page.max = String(message.pages);
   ui.page.value = '1';
-  setStatus('');
+  setStatus(state.afterReloadStatus || '');
+  state.afterReloadStatus = null;
   buildOutline();
   post({ type: 'sizes', id: state.id, dpi: BASE_DPI });
   post({ type: 'form-fields', id: state.id });
@@ -572,26 +584,32 @@ function displayPoint(pageIndex, clientX, clientY) {
   return [x, y];
 }
 
-function sendAnnotate(message) {
-  // If the document came from the range reader, the engine refuses edits:
-  // reopen with the full bytes first and replay the annotation.
+/// Every annotation edit needs the full bytes; the range reader cannot save.
+function sendEdit(message, kind) {
   if (!state.editing) {
     state.pendingAnnotate = message;
+    state.saveKind = kind;
     state.reopenTo = state.current;
     state.editing = true;
     setStatus('reloading for editing…');
     post({ type: 'open-file', id: state.id, file: state.file, ranged: false, editing: true });
     return;
   }
-  state.saveKind = 'annotate';
-  setStatus('adding annotation…');
+  state.saveKind = kind;
   post({ ...message, id: state.id });
 }
 
-function highlightSelection() {
+function sendAnnotate(message) {
+  setStatus('adding annotation…');
+  sendEdit(message, 'annotate');
+}
+
+// ------------------------------------------------------------- text markup
+
+function selectedRectsByPage() {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed) {
-    return;
+    return new Map();
   }
   const range = selection.getRangeAt(0);
   const rectsByPage = new Map();
@@ -613,48 +631,84 @@ function highlightSelection() {
       rectsByPage.set(pageIndex, list);
     }
   }
+  return rectsByPage;
+}
+
+const MARKUP_STYLE = {
+  highlight: { color: [1, 0.85, 0], opacity: 0.4 },
+  underline: { color: [0.86, 0.15, 0.15], opacity: 1 },
+  strikeout: { color: [0.86, 0.15, 0.15], opacity: 1 },
+};
+
+function applyMarkup(subtype) {
+  const rectsByPage = selectedRectsByPage();
   if (!rectsByPage.size) {
     setStatus('select text first');
     return;
   }
   const [pageIndex, rects] = [...rectsByPage.entries()][0];
-  ui.highlightButton.hidden = true;
-  sendAnnotate({ type: 'highlight', page: pageIndex + 1, rects, contents: '', incremental: true });
-  selection.removeAllRanges();
+  const style = MARKUP_STYLE[subtype] || MARKUP_STYLE.highlight;
+  hideSelectionMenu();
+  sendAnnotate({
+    type: 'markup',
+    page: pageIndex + 1,
+    subtype,
+    rects,
+    color: style.color,
+    opacity: style.opacity,
+    contents: '',
+    incremental: true,
+  });
+  window.getSelection()?.removeAllRanges();
 }
 
-function showHighlightButton() {
+function hideSelectionMenu() {
+  ui.selectionMenu.hidden = true;
+}
+
+function showSelectionMenu() {
   const selection = window.getSelection();
-  if (state.inkMode || !selection || selection.isCollapsed || !selection.toString().trim()) {
-    ui.highlightButton.hidden = true;
+  if (state.inkMode || state.redactMode || !selection || selection.isCollapsed) {
+    hideSelectionMenu();
     return;
   }
-  const range = selection.getRangeAt(0);
-  const rect = range.getBoundingClientRect();
+  if (!selection.toString().trim()) {
+    hideSelectionMenu();
+    return;
+  }
+  const rect = selection.getRangeAt(0).getBoundingClientRect();
   if (!rect.width && !rect.height) {
-    ui.highlightButton.hidden = true;
+    hideSelectionMenu();
     return;
   }
-  ui.highlightButton.hidden = false;
-  ui.highlightButton.style.left = `${Math.min(window.innerWidth - 90, rect.left + rect.width / 2 - 40)}px`;
-  ui.highlightButton.style.top = `${Math.max(8, rect.top - 34)}px`;
+  ui.selectionMenu.hidden = false;
+  ui.selectionMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 260, rect.left + rect.width / 2 - 120))}px`;
+  ui.selectionMenu.style.top = `${Math.max(8, rect.top - 40)}px`;
 }
 
-document.addEventListener('mouseup', () => setTimeout(showHighlightButton, 0));
-document.addEventListener('selectionchange', () => setTimeout(showHighlightButton, 0));
-ui.highlightButton.addEventListener('click', (event) => {
+document.addEventListener('mouseup', () => setTimeout(showSelectionMenu, 0));
+document.addEventListener('selectionchange', () => setTimeout(showSelectionMenu, 0));
+ui.selectionMenu.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-mark]');
+  if (!button) {
+    return;
+  }
   event.preventDefault();
-  highlightSelection();
+  applyMarkup(button.dataset.mark);
 });
+
+// --------------------------------------------------------------------- ink
 
 function setInkMode(on) {
   state.inkMode = on;
   ui.inkToggle.setAttribute('aria-pressed', String(on));
   ui.viewer.classList.toggle('ink-mode', on);
   if (on) {
-    ui.highlightButton.hidden = true;
+    setRedactMode(false);
+    hideSelectionMenu();
   }
 }
+
 ui.inkToggle.addEventListener('click', () => setInkMode(!state.inkMode));
 
 ui.viewer.addEventListener('pointerdown', (event) => {
@@ -710,6 +764,161 @@ ui.viewer.addEventListener('pointerup', () => {
     borderWidth: 2,
     incremental: true,
   });
+});
+
+// --------------------------------------------------------------- redaction
+
+function setRedactMode(on) {
+  state.redactMode = on;
+  ui.redactToggle.setAttribute('aria-pressed', String(on));
+  ui.applyRedact.hidden = !on;
+  ui.viewer.classList.toggle('redact-mode', on);
+  if (on) {
+    setInkMode(false);
+    hideSelectionMenu();
+  } else {
+    state.redactBoxes.clear();
+    for (const entry of state.entries) {
+      entry.redactLayer?.replaceChildren();
+    }
+  }
+}
+
+ui.redactToggle.addEventListener('click', () => setRedactMode(!state.redactMode));
+
+function redactLayer(pageIndex) {
+  const entry = state.entries[pageIndex];
+  if (!entry) {
+    return null;
+  }
+  if (!entry.redactLayer) {
+    entry.redactLayer = document.createElement('div');
+    entry.redactLayer.className = 'redact-layer';
+    entry.el.append(entry.redactLayer);
+  }
+  return entry.redactLayer;
+}
+
+function paintRedactionBoxes(pageIndex) {
+  const layer = redactLayer(pageIndex);
+  if (!layer) {
+    return;
+  }
+  layer.replaceChildren();
+  const [pointWidth, pointHeight] = state.pointSizes[pageIndex] || [612, 792];
+  const [cssWidth, cssHeight] = pageCssSize(pageIndex);
+  const scaleX = cssWidth / pointWidth;
+  const scaleY = cssHeight / pointHeight;
+  for (const [x, y, width, height] of state.redactBoxes.get(pageIndex) || []) {
+    const box = document.createElement('div');
+    box.className = 'redact-box';
+    box.style.left = `${x * scaleX}px`;
+    box.style.top = `${y * scaleY}px`;
+    box.style.width = `${width * scaleX}px`;
+    box.style.height = `${height * scaleY}px`;
+    layer.append(box);
+  }
+}
+
+ui.viewer.addEventListener('pointerdown', (event) => {
+  if (!state.redactMode || !state.pages || event.button !== 0) {
+    return;
+  }
+  const pageEl = event.target.closest?.('.page');
+  if (!pageEl) {
+    return;
+  }
+  event.preventDefault();
+  const pageIndex = Number(pageEl.dataset.page) - 1;
+  const [x, y] = displayPoint(pageIndex, event.clientX, event.clientY);
+  state.redactDrag = { pageIndex, start: [x, y] };
+  ui.viewer.setPointerCapture?.(event.pointerId);
+});
+
+ui.viewer.addEventListener('pointermove', (event) => {
+  if (!state.redactDrag) {
+    return;
+  }
+  const { pageIndex, start } = state.redactDrag;
+  const [x, y] = displayPoint(pageIndex, event.clientX, event.clientY);
+  const list = state.redactBoxes.get(pageIndex) || [];
+  list.length = 0;
+  list.push([
+    Math.min(start[0], x),
+    Math.min(start[1], y),
+    Math.abs(x - start[0]),
+    Math.abs(y - start[1]),
+  ]);
+  state.redactBoxes.set(pageIndex, list);
+  paintRedactionBoxes(pageIndex);
+});
+
+ui.viewer.addEventListener('pointerup', () => {
+  if (!state.redactDrag) {
+    return;
+  }
+  const { pageIndex } = state.redactDrag;
+  state.redactDrag = null;
+  const list = state.redactBoxes.get(pageIndex) || [];
+  if (list.length && (list[list.length - 1][2] < 2 || list[list.length - 1][3] < 2)) {
+    list.pop();
+    paintRedactionBoxes(pageIndex);
+  }
+});
+
+ui.applyRedact.addEventListener('click', () => {
+  const rows = [];
+  for (const [pageIndex, boxes] of state.redactBoxes) {
+    const [, pageHeight] = state.pointSizes[pageIndex] || [612, 792];
+    for (const [x, y, width, height] of boxes) {
+      // Display space is top-left; the engine wants PDF user space.
+      rows.push([pageIndex + 1, x, pageHeight - (y + height), x + width, pageHeight - y]);
+    }
+  }
+  if (!rows.length) {
+    setStatus('draw a redaction box first');
+    return;
+  }
+  sendEdit({ type: 'redact', regions: rows, fromAnnotations: false, incremental: false }, 'redact');
+  setStatus('applying redactions…');
+});
+
+// ---------------------------------------------------------------- metadata
+
+function openMetadata() {
+  const form = ui.metaForm;
+  const meta = state.metadata || {};
+  for (const key of ['title', 'author', 'subject', 'keywords', 'creator', 'producer']) {
+    form.elements[key].value = meta[key] || '';
+  }
+  ui.metaDialog.showModal();
+}
+
+function saveMetadata() {
+  const form = ui.metaForm;
+  const edits = {};
+  for (const key of ['title', 'author', 'subject', 'keywords', 'creator', 'producer']) {
+    const value = form.elements[key].value.trim();
+    if (value) {
+      edits[key] = value;
+    }
+  }
+  ui.metaDialog.close();
+  if (!Object.keys(edits).length) {
+    setStatus('no changes');
+    return;
+  }
+  sendEdit({ type: 'metadata-set', edits, syncXmp: true, incremental: true }, 'metadata');
+  setStatus('saving properties…');
+}
+
+ui.metaOpen.addEventListener('click', openMetadata);
+ui.metaForm.addEventListener('submit', (event) => {
+  if (event.submitter?.value !== 'save') {
+    return;
+  }
+  event.preventDefault();
+  saveMetadata();
 });
 // ---------------------------------------------------------------------- XFDF
 
@@ -929,9 +1138,15 @@ function onSaved(message) {
   if (!message.bytes) {
     return;
   }
-  if (state.saveKind === 'annotate') {
-    // The engine returns new bytes; reload the viewer from them so the new
-    // annotation is painted and the document stays editable.
+  if (state.saveKind === 'annotate' || state.saveKind === 'redact' || state.saveKind === 'metadata') {
+    // The engine returns new bytes; reload the viewer from them so the edit
+    // is painted and the document stays editable.
+    if (message.report) {
+      const report = message.report;
+      state.afterReloadStatus = `redacted: ${report.operationsRemoved} ops, ${report.annotationsRemoved} annots, ${report.objectsRemoved} objects`;
+    } else {
+      state.afterReloadStatus = `saved ${Math.round(state.savedBytes / 1024)} KB`;
+    }
     reopenBytes(message.bytes);
     return;
   }
@@ -1075,6 +1290,7 @@ function setZoom(zoom) {
     // first transfer, so only the CSS box changes here.
     entry.textBuilt = false;
     paintLinks(index);
+    paintRedactionBoxes(index);
   }
   buildFormOverlays();
   focusPage(anchor);
@@ -1239,10 +1455,14 @@ window.__reader = {
     signatureStatus: state.signatures.map((s) => s.status),
     annotations: state.annotations.length,
     linkBoxes: document.querySelectorAll('.link-layer a.link').length,
+    redactBoxes: [...state.redactBoxes.values()].reduce((sum, list) => sum + list.length, 0),
+    metadataTitle: state.metadata?.title || null,
     xfdfBytes: (state.lastXfdf || '').length,
   }),
   save: saveForm,
-  highlightSelection,
+  markup: applyMarkup,
+  redact: (rows) => sendEdit({ type: 'redact', regions: rows, fromAnnotations: false, incremental: false }, 'redact'),
+  metadata: (edits) => sendEdit({ type: 'metadata-set', edits, syncXmp: true, incremental: true }, 'metadata'),
   addInk: (page, strokes) => sendAnnotate({ type: 'ink', page, strokes, color: [0.86, 0.15, 0.15], borderWidth: 2, incremental: true }),
   xfdfOut: requestXfdf,
   xfdfIn: importXfdf,

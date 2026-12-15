@@ -27,6 +27,9 @@
       <button id="toggle-outline" title="Contents">Contents</button>
       <button id="toggle-thumbs" title="Pages">Pages</button>
       <button id="ink-toggle" title="Draw an ink stroke on the page" aria-pressed="false">Ink</button>
+      <button id="redact-toggle" title="Draw redaction boxes, then Apply" aria-pressed="false">Redact</button>
+      <button id="apply-redact" title="Apply the redaction boxes" hidden>Apply</button>
+      <button id="meta-open" title="Document properties">Properties</button>
       <button id="save-form" title="Save filled fields (Ctrl+S)">Save</button>
       <button id="xfdf-out" title="Export form data as XFDF">XFDF ↗</button>
       <button id="xfdf-in" title="Import form data from XFDF">XFDF ↙</button>
@@ -57,7 +60,26 @@
 
     <input id="file" type="file" accept="application/pdf,.pdf" hidden />
     <input id="xfdf-file" type="file" accept=".xfdf,application/vnd.adobe.xfdf" hidden />
-    <button id="highlight-selection" class="floating" hidden>Highlight</button>
+    <div id="selection-menu" class="floating menu" hidden>
+      <button data-mark="highlight">Highlight</button>
+      <button data-mark="underline">Underline</button>
+      <button data-mark="strikeout">StrikeOut</button>
+    </div>
+    <dialog id="meta-dialog">
+      <form method="dialog" id="meta-form">
+        <h2>Document properties</h2>
+        <label>Title <input name="title" /></label>
+        <label>Author <input name="author" /></label>
+        <label>Subject <input name="subject" /></label>
+        <label>Keywords <input name="keywords" /></label>
+        <label>Creator <input name="creator" /></label>
+        <label>Producer <input name="producer" /></label>
+        <menu>
+          <button value="cancel" formnovalidate>Cancel</button>
+          <button id="meta-save" value="save">Save</button>
+        </menu>
+      </form>
+    </dialog>
     <script type="module" src="src/app.js"></script>
   </body>
 </html>
