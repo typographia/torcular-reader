@@ -32,6 +32,10 @@ const ui = {
   toggleOutline: document.getElementById('toggle-outline'),
   toggleThumbs: document.getElementById('toggle-thumbs'),
   saveForm: document.getElementById('save-form'),
+  notes: document.getElementById('notes'),
+  signatures: document.getElementById('signatures'),
+  toggleNotes: document.getElementById('toggle-notes'),
+  toggleSignatures: document.getElementById('toggle-signatures'),
   renderer: document.getElementById('renderer'),
   status: document.getElementById('status'),
 };
@@ -58,6 +62,9 @@ const state = {
   editing: false,
   pendingSave: null,
   reopenTo: 1,
+  signatures: [],
+  annotations: [],
+  links: new Map(),
 };
 
 // ---------------------------------------------------------------- worker I/O
@@ -91,6 +98,18 @@ worker.addEventListener('message', (event) => {
       break;
     case 'saved':
       onSaved(message);
+      break;
+    case 'links':
+      onLinks(message);
+      break;
+    case 'annotations':
+      onAnnotations(message);
+      break;
+    case 'signatures':
+      if (message.id === state.id) {
+        state.signatures = message.signatures || [];
+        renderSignatures();
+      }
       break;
     case 'error':
       setStatus(`error: ${message.message}`);
@@ -131,6 +150,11 @@ function onReady(message) {
   }
   state.pages = message.pages;
   state.outline = message.outline || [];
+  state.signatures = message.signatures || [];
+  renderSignatures();
+  // The range reader path does not verify signatures in its ready message;
+  // ask explicitly so the panel is correct for ranged documents too.
+  post({ type: 'signatures', id: state.id });
   ui.count.textContent = String(message.pages);
   ui.page.max = String(message.pages);
   ui.page.value = '1';
@@ -169,6 +193,9 @@ function resetViewer() {
   state.entries = [];
   state.hits = [];
   state.hitIndex = 0;
+  state.links = new Map();
+  state.annotations = [];
+  state.signatures = [];
   state.thumbnails.clear();
   ui.pages.replaceChildren();
   ui.hits.textContent = '';
@@ -299,6 +326,8 @@ function onRendered(message) {
   if (!entry.textBuilt) {
     entry.textBuilt = true;
     post({ type: 'text', id: state.id, page: message.page });
+    post({ type: 'links', id: state.id, page: message.page });
+    post({ type: 'annotations', id: state.id, page: message.page });
   }
   paintHits(index);
 }
@@ -389,6 +418,115 @@ function paintHits(index) {
   }
 }
 
+// --------------------------------------------------------------------- links
+
+function onLinks(message) {
+  if (message.id !== state.id) {
+    return;
+  }
+  const index = message.page - 1;
+  state.links.set(index, message.links || []);
+  paintLinks(index);
+}
+
+function paintLinks(index) {
+  const entry = state.entries[index];
+  if (!entry) {
+    return;
+  }
+  if (!entry.linkLayer) {
+    entry.linkLayer = document.createElement('div');
+    entry.linkLayer.className = 'link-layer';
+    entry.el.append(entry.linkLayer);
+  }
+  entry.linkLayer.replaceChildren();
+  const links = state.links.get(index) || [];
+  if (!links.length) {
+    return;
+  }
+  const scale = (BASE_DPI / 72) * state.zoom;
+  for (const link of links) {
+    const target = link.target || {};
+    const anchor = document.createElement('a');
+    anchor.className = 'link';
+    anchor.href = target.uri || '#';
+    anchor.style.left = `${link.left * scale}px`;
+    anchor.style.top = `${link.top * scale}px`;
+    anchor.style.width = `${Math.max(2, link.width * scale)}px`;
+    anchor.style.height = `${Math.max(2, link.height * scale)}px`;
+    anchor.title = target.uri || (target.kind === 'page' ? `Page ${target.page}` : 'link');
+    anchor.addEventListener('click', (event) => {
+      event.preventDefault();
+      if (target.kind === 'uri' && target.uri) {
+        window.open(target.uri, '_blank', 'noopener');
+      } else if (target.kind === 'page' && target.page) {
+        focusPage(target.page);
+      }
+    });
+    entry.linkLayer.append(anchor);
+  }
+}
+
+// --------------------------------------------------------------- annotations
+
+function onAnnotations(message) {
+  if (message.id !== state.id) {
+    return;
+  }
+  const known = new Set(
+    state.annotations.map((item) => `${item.page}:${item.subtype}:${item.contents || ''}:${item.rect?.left}`),
+  );
+  for (const annotation of message.annotations || []) {
+    const key = `${message.page}:${annotation.subtype}:${annotation.contents || ''}:${annotation.rect?.left}`;
+    if (!known.has(key)) {
+      known.add(key);
+      state.annotations.push({ ...annotation, page: message.page });
+    }
+  }
+  renderAnnotations();
+}
+
+function renderAnnotations() {
+  ui.notes.replaceChildren();
+  if (!state.annotations.length) {
+    ui.notes.innerHTML = '<p class="muted">No annotations in this document.</p>';
+    return;
+  }
+  for (const annotation of state.annotations) {
+    const button = document.createElement('button');
+    button.className = 'row';
+    const label = annotation.contents?.trim() || annotation.subtype || 'annotation';
+    button.textContent = `${label}  ·  p.${annotation.page}`;
+    button.title = annotation.subtype || '';
+    button.addEventListener('click', () => focusPage(annotation.page));
+    ui.notes.append(button);
+  }
+}
+
+// ---------------------------------------------------------------- signatures
+
+function renderSignatures() {
+  ui.signatures.replaceChildren();
+  if (!state.signatures.length) {
+    ui.signatures.innerHTML = '<p class="muted">No signatures in this document.</p>';
+    return;
+  }
+  for (const signature of state.signatures) {
+    const row = document.createElement('div');
+    row.className = 'row static';
+    const status = signature.verified
+      ? `verified${signature.trusted ? ' · trusted' : ''}`
+      : `${signature.status || 'not verified'}`;
+    row.innerHTML = '';
+    const title = document.createElement('strong');
+    title.textContent = signature.name || 'signature';
+    const detail = document.createElement('span');
+    detail.className = 'muted';
+    detail.textContent = `${signature.signerName || signature.signerSubject || 'unknown signer'} · ${status}`;
+    row.append(title, document.createElement('br'), detail);
+    ui.signatures.append(row);
+  }
+}
 // --------------------------------------------------------------------- forms
 
 function onFormFields(message) {
@@ -693,7 +831,9 @@ function setZoom(zoom) {
     // The canvas bitmap belongs to the worker's OffscreenCanvas after the
     // first transfer, so only the CSS box changes here.
     entry.textBuilt = false;
+    paintLinks(index);
   }
+  buildFormOverlays();
   focusPage(anchor);
 }
 
@@ -737,23 +877,32 @@ ui.zoomOut.addEventListener('click', () => setZoom(state.zoom / 1.25));
 ui.fit.addEventListener('click', fitWidth);
 ui.saveForm.addEventListener('click', saveForm);
 
-ui.toggleOutline.addEventListener('click', () => {
-  const open = ui.outline.hidden;
-  ui.outline.hidden = !open;
-  ui.sidebar.hidden = !(!ui.outline.hidden || !ui.thumbs.hidden);
-  ui.toggleOutline.setAttribute('aria-pressed', String(open));
-});
-ui.toggleThumbs.addEventListener('click', () => {
-  const open = ui.thumbs.hidden;
-  ui.thumbs.hidden = !open;
-  ui.sidebar.hidden = !(!ui.outline.hidden || !ui.thumbs.hidden);
-  ui.toggleThumbs.setAttribute('aria-pressed', String(open));
-  if (open && state.pages) {
-    for (let page = 1; page <= Math.min(state.pages, 40); page += 1) {
-      fillThumbnail(page - 1);
+function syncSidebar() {
+  const open = !ui.outline.hidden || !ui.thumbs.hidden || !ui.notes.hidden || !ui.signatures.hidden;
+  ui.sidebar.hidden = !open;
+}
+
+function bindPanel(button, panel) {
+  button.addEventListener('click', () => {
+    panel.hidden = !panel.hidden;
+    button.setAttribute('aria-pressed', String(!panel.hidden));
+    syncSidebar();
+    if (!panel.hidden && panel === ui.thumbs && state.pages) {
+      for (let page = 1; page <= Math.min(state.pages, 40); page += 1) {
+        fillThumbnail(page - 1);
+      }
     }
-  }
-});
+  });
+}
+
+bindPanel(ui.toggleOutline, ui.outline);
+bindPanel(ui.toggleThumbs, ui.thumbs);
+bindPanel(ui.toggleNotes, ui.notes);
+bindPanel(ui.toggleSignatures, ui.signatures);
+if (state.signatures.length) {
+  ui.signatures.hidden = false;
+  syncSidebar();
+}
 
 ui.viewer.addEventListener('dragover', (event) => {
   event.preventDefault();
@@ -833,6 +982,10 @@ window.__reader = {
     assignments: [...state.assignments.entries()],
     savedBytes: state.savedBytes,
     renderer: ui.renderer.textContent,
+    signatures: state.signatures.length,
+    signatureStatus: state.signatures.map((s) => s.status),
+    annotations: state.annotations.length,
+    linkBoxes: document.querySelectorAll('.link-layer a.link').length,
   }),
   save: saveForm,
   bytes: () => {
