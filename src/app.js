@@ -216,12 +216,20 @@ function renderPage(index) {
   if (!entry || entry.rendered) {
     return;
   }
-  const [width, height] = pageCssSize(index);
   const ratio = window.devicePixelRatio || 1;
   const dpi = Math.round(BASE_DPI * state.zoom * ratio);
-  post({ type: 'render', id: state.id, page: index + 1, dpi, canvas: entry.canvas }, [entry.canvas]);
+  const message = { type: 'render', id: state.id, page: index + 1, dpi };
+  const transfer = [];
+  if (!entry.offscreen) {
+    // The worker owns the bitmap; transferring control keeps the DOM canvas
+    // as the display surface.  A page is transferred exactly once and later
+    // re-renders reuse the handle the worker kept.
+    entry.offscreen = entry.canvas.transferControlToOffscreen();
+    message.canvas = entry.offscreen;
+    transfer.push(entry.offscreen);
+  }
+  post(message, transfer);
   entry.rendered = true;
-  entry.pixelSize = [width * ratio, height * ratio];
 }
 
 function prefetchNeighbours(index) {
@@ -462,8 +470,8 @@ function setZoom(zoom) {
     const [width, height] = pageCssSize(index);
     entry.el.style.width = `${width}px`;
     entry.el.style.height = `${height}px`;
-    entry.canvas.width = Math.max(1, Math.round(width));
-    entry.canvas.height = Math.max(1, Math.round(height));
+    // The canvas bitmap belongs to the worker's OffscreenCanvas after the
+    // first transfer, so only the CSS box changes here.
     entry.textBuilt = false;
   }
   focusPage(anchor);
@@ -572,3 +580,26 @@ function setStatus(text) {
 }
 
 ui.zoom.textContent = `${Math.round(state.zoom * 100)}%`;
+
+// Deep link: `?file=samples/a.pdf` opens a document on load (used by the
+// headless smoke test and by hosts that embed the reader).
+async function openFromQuery() {
+  const url = new URLSearchParams(location.search).get('file');
+  if (!url) {
+    return;
+  }
+  try {
+    setStatus('downloading…');
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`${response.status} ${response.statusText}`);
+    }
+    const blob = await response.blob();
+    const name = url.split('/').pop() || 'document.pdf';
+    openFile(new File([blob], name, { type: 'application/pdf' }));
+  } catch (error) {
+    setStatus(`open failed: ${error.message}`);
+  }
+}
+
+openFromQuery();
