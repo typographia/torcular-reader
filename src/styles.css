@@ -259,3 +259,46 @@ body { display: flex; flex-direction: column; }
   height: 100%;
   pointer-events: none;
 }
+/* Printing: only the page column survives; every page starts a new sheet and
+   the canvases print at their rendered resolution. */
+@media print {
+  .toolbar,
+  .sidebar,
+  .floating,
+  .text-layer,
+  .hit-layer,
+  .form-layer,
+  .link-layer,
+  #empty {
+    display: none !important;
+  }
+
+  html, body {
+    background: #fff;
+    height: auto;
+  }
+
+  .body, .viewer {
+    display: block;
+    overflow: visible;
+    padding: 0;
+    height: auto;
+  }
+
+  .pages {
+    display: block;
+    gap: 0;
+  }
+
+  .page {
+    box-shadow: none;
+    margin: 0 auto;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+}

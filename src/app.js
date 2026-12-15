@@ -38,6 +38,7 @@ const ui = {
   toggleSignatures: document.getElementById('toggle-signatures'),
   inkToggle: document.getElementById('ink-toggle'),
   highlightButton: document.getElementById('highlight-selection'),
+  print: document.getElementById('print'),
   xfdfOut: document.getElementById('xfdf-out'),
   xfdfIn: document.getElementById('xfdf-in'),
   xfdfFile: document.getElementById('xfdf-file'),
@@ -1118,6 +1119,7 @@ ui.zoomIn.addEventListener('click', () => setZoom(state.zoom * 1.25));
 ui.zoomOut.addEventListener('click', () => setZoom(state.zoom / 1.25));
 ui.fit.addEventListener('click', fitWidth);
 ui.saveForm.addEventListener('click', saveForm);
+ui.print.addEventListener('click', () => window.print());
 ui.xfdfOut.addEventListener('click', requestXfdf);
 ui.xfdfIn.addEventListener('click', () => ui.xfdfFile.click());
 ui.xfdfFile.addEventListener('change', async () => {
