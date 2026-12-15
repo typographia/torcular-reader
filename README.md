@@ -58,6 +58,8 @@ engine's own demo load the same artefact.
   page and filled in place; Save reopens the file without the range reader
   (the engine needs the full bytes to edit), replays the edits and downloads
   an incrementally saved PDF
+- XFDF export and import share the engine's single XFDF implementation;
+  import reuses the same reopen-for-editing path as Save
 
 ## Next
 

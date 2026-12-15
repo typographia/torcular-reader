@@ -36,6 +36,9 @@ const ui = {
   signatures: document.getElementById('signatures'),
   toggleNotes: document.getElementById('toggle-notes'),
   toggleSignatures: document.getElementById('toggle-signatures'),
+  xfdfOut: document.getElementById('xfdf-out'),
+  xfdfIn: document.getElementById('xfdf-in'),
+  xfdfFile: document.getElementById('xfdf-file'),
   renderer: document.getElementById('renderer'),
   status: document.getElementById('status'),
 };
@@ -61,6 +64,7 @@ const state = {
   file: null,
   editing: false,
   pendingSave: null,
+  pendingXfdf: null,
   reopenTo: 1,
   signatures: [],
   annotations: [],
@@ -109,6 +113,13 @@ worker.addEventListener('message', (event) => {
       if (message.id === state.id) {
         state.signatures = message.signatures || [];
         renderSignatures();
+      }
+      break;
+    case 'xfdf':
+      if (message.id === state.id) {
+        state.lastXfdf = message.xml;
+        downloadBlob(message.xml, 'form-data.xfdf', 'application/vnd.adobe.xfdf');
+        setStatus('XFDF exported');
       }
       break;
     case 'error':
@@ -167,6 +178,11 @@ function onReady(message) {
     const assignments = state.pendingSave;
     state.pendingSave = null;
     post({ type: 'save', id: state.id, assignments, incremental: true });
+  }
+  if (state.pendingXfdf) {
+    const xml = state.pendingXfdf;
+    state.pendingXfdf = null;
+    post({ type: 'xfdf-in', id: state.id, xml });
   }
 }
 
@@ -527,6 +543,42 @@ function renderSignatures() {
     ui.signatures.append(row);
   }
 }
+// ---------------------------------------------------------------------- XFDF
+
+function requestXfdf() {
+  if (!state.pages) {
+    return;
+  }
+  post({ type: 'xfdf-out', id: state.id });
+}
+
+function importXfdf(xml) {
+  if (!state.pages || !xml) {
+    return;
+  }
+  if (!state.editing) {
+    // Same rule as saving: the range reader cannot edit, so reopen with the
+    // full bytes and replay the import once the document is ready.
+    state.reopenTo = state.current;
+    state.editing = true;
+    state.pendingXfdf = xml;
+    setStatus('reloading for editing…');
+    post({ type: 'open-file', id: state.id, file: state.file, ranged: false, editing: true });
+    return;
+  }
+  setStatus('importing XFDF…');
+  post({ type: 'xfdf-in', id: state.id, xml });
+}
+
+function downloadBlob(data, name, type) {
+  const blob = data instanceof Blob ? data : new Blob([data], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
 // --------------------------------------------------------------------- forms
 
 function onFormFields(message) {
@@ -876,6 +928,15 @@ ui.zoomIn.addEventListener('click', () => setZoom(state.zoom * 1.25));
 ui.zoomOut.addEventListener('click', () => setZoom(state.zoom / 1.25));
 ui.fit.addEventListener('click', fitWidth);
 ui.saveForm.addEventListener('click', saveForm);
+ui.xfdfOut.addEventListener('click', requestXfdf);
+ui.xfdfIn.addEventListener('click', () => ui.xfdfFile.click());
+ui.xfdfFile.addEventListener('change', async () => {
+  const file = ui.xfdfFile.files?.[0];
+  ui.xfdfFile.value = '';
+  if (file) {
+    importXfdf(await file.text());
+  }
+});
 
 function syncSidebar() {
   const open = !ui.outline.hidden || !ui.thumbs.hidden || !ui.notes.hidden || !ui.signatures.hidden;
@@ -986,8 +1047,12 @@ window.__reader = {
     signatureStatus: state.signatures.map((s) => s.status),
     annotations: state.annotations.length,
     linkBoxes: document.querySelectorAll('.link-layer a.link').length,
+    xfdfBytes: (state.lastXfdf || '').length,
   }),
   save: saveForm,
+  xfdfOut: requestXfdf,
+  xfdfIn: importXfdf,
+  xfdf: () => state.lastXfdf || '',
   bytes: () => {
     if (!state.lastBytes) return '';
     const bytes = new Uint8Array(state.lastBytes);

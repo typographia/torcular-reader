@@ -27,6 +27,8 @@
       <button id="toggle-outline" title="Contents">Contents</button>
       <button id="toggle-thumbs" title="Pages">Pages</button>
       <button id="save-form" title="Save filled fields (Ctrl+S)">Save</button>
+      <button id="xfdf-out" title="Export form data as XFDF">XFDF ↗</button>
+      <button id="xfdf-in" title="Import form data from XFDF">XFDF ↙</button>
       <button id="toggle-notes" title="Annotations">Notes</button>
       <button id="toggle-signatures" title="Signatures">Signatures</button>
       <span class="grow"></span>
@@ -52,6 +54,7 @@
     </div>
 
     <input id="file" type="file" accept="application/pdf,.pdf" hidden />
+    <input id="xfdf-file" type="file" accept=".xfdf,application/vnd.adobe.xfdf" hidden />
     <script type="module" src="src/app.js"></script>
   </body>
 </html>
