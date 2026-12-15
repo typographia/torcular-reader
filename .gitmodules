@@ -1,0 +1,3 @@
+[submodule "vendor/torcular-web"]
+	path = vendor/torcular-web
+	url = git@github.com:typographia/torcular-web.git

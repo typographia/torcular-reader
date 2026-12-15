@@ -1,0 +1,68 @@
+# torcular-reader
+
+A browser PDF reader built on the [torcular](https://github.com/typographia/torcular)
+wasm engine.  This is the reader *product*: the engine parses and rasterises,
+this repository owns the chrome — open, scroll, zoom, find, contents, pages.
+
+It is intended to become the built-in PDF reader of Firefox in place of
+pdf.js, so the constraints that shape it are Firefox's:
+
+- **WebGL2 is the floor.** The worker composites tiles on WebGPU where it
+  exists and on WebGL2 everywhere else; there is no CPU (Canvas2D) fallback
+  tier, because a silent degrade would hide a real defect.  Firefox ships
+  WebGPU on Windows only (141+); on Linux it still needs
+  `dom.webgpu.enabled`, so the Linux path is WebGL2 — which is exactly what
+  Firefox's own WebRender GL stack provides, including Mesa/llvmpipe on
+  machines without a GPU.
+- **One copy of the engine glue.** `src/worker.js` re-exports the tile worker
+  that ships with `torcular-web`; the reader does not fork the wasm bridge,
+  the tile protocol or the text layer.
+- **No runtime dependencies.** Plain ES modules, a 60-line static server for
+  development, no bundler, no framework.
+
+## Layout
+
+```
+index.html                     toolbar, sidebar, page column
+src/app.js                     reader chrome: open, paging, zoom, find, outline, thumbnails
+src/worker.js                  re-export of vendor/torcular-web/examples/worker.js
+src/styles.css                 light/dark, selection, hit highlight
+scripts/dev.mjs                static server (COOP/COEP, wasm MIME, no-store)
+scripts/build-wasm.mjs         cargo + wasm-bindgen -> vendor/torcular-web/examples/pkg
+vendor/torcular-web            git submodule: the engine crate, its worker and text layer
+```
+
+## Build and run
+
+```sh
+git submodule update --init --recursive
+npm run build:wasm -- --workspace ../torcular    # needs wasm-bindgen-cli on PATH
+npm run dev                                      # http://localhost:8080/
+```
+
+`build:wasm` writes the package where the engine's worker imports it
+(`vendor/torcular-web/examples/pkg/torcular_web.js`), so the reader and the
+engine's own demo load the same artefact.
+
+## What works today
+
+- open a file (picker, drag and drop), range-loading first then streaming
+- continuous scroll with lazy tile rendering and a ±10-page cache window
+- zoom (Ctrl +/-, buttons, fit width), page navigation, Home/End, j/k
+- selectable text layer (the engine's own line geometry, bidi spans included)
+- find in document with per-page highlight boxes and Enter/Shift+Enter cycling
+- contents tree from `/Outlines`, page thumbnails on demand
+- the badge in the toolbar reports the render path the engine actually used
+
+## Next
+
+- forms: AcroForm field overlay (the worker already exposes `form-fields` and
+  `save`), then XFDF export/import
+- annotations: read-only layer, then authoring (ink/highlight/stamp)
+- signatures panel over the worker's `signatures` message
+- copy/paste range reporting, printing, and a document-properties dialog
+- keyboard/focus pass against Firefox's a11y expectations
+
+## Licence
+
+MIT OR Apache-2.0, matching the engine.

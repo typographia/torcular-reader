@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Torcular Reader</title>
+    <link rel="stylesheet" href="src/styles.css" />
+  </head>
+  <body>
+    <header class="toolbar">
+      <button id="open" title="Open a PDF (Ctrl+O)">Open</button>
+      <span class="sep"></span>
+      <button id="prev" title="Previous page (PageUp)">‹</button>
+      <input id="page" type="number" min="1" value="1" aria-label="Page" />
+      <span class="muted">/ <span id="count">0</span></span>
+      <button id="next" title="Next page (PageDown)">›</button>
+      <span class="sep"></span>
+      <button id="zoom-out" title="Zoom out (Ctrl+-)">−</button>
+      <span id="zoom" class="muted">100%</span>
+      <button id="zoom-in" title="Zoom in (Ctrl+=)">+</button>
+      <button id="fit" title="Fit width">Fit</button>
+      <span class="sep"></span>
+      <input id="find" type="search" placeholder="Find in document" aria-label="Find" />
+      <span id="hits" class="muted"></span>
+      <span class="sep"></span>
+      <button id="toggle-outline" title="Contents">Contents</button>
+      <button id="toggle-thumbs" title="Pages">Pages</button>
+      <span class="grow"></span>
+      <span id="renderer" class="badge" title="Render path used by the engine">—</span>
+      <span id="status" class="muted"></span>
+    </header>
+
+    <div class="body">
+      <aside id="sidebar" class="sidebar" hidden>
+        <div id="outline" class="panel" hidden></div>
+        <div id="thumbs" class="panel thumbs" hidden></div>
+      </aside>
+      <main id="viewer" class="viewer" tabindex="0">
+        <div id="empty" class="empty">
+          <h1>Torcular Reader</h1>
+          <p>Open a PDF, or drop one here.</p>
+          <p class="muted">Rendering runs in a worker on WebGPU, falling back to WebGL2.</p>
+        </div>
+        <div id="pages" class="pages"></div>
+      </main>
+    </div>
+
+    <input id="file" type="file" accept="application/pdf,.pdf" hidden />
+    <script type="module" src="src/app.js"></script>
+  </body>
+</html>

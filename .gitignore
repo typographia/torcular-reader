@@ -1,0 +1,6 @@
+# WebGPU/WebGL surfaces are composited in the worker; the wasm package is a
+# build artefact produced by `npm run build:wasm`.
+vendor/torcular-web/examples/pkg/
+node_modules/
+.DS_Store
+*.log

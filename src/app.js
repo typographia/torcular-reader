@@ -1,0 +1,574 @@
+// Torcular Reader: a browser PDF reader on the torcular wasm engine.
+//
+// This file owns only the reader chrome (open, paging, zoom, find, outline,
+// thumbnails).  The PDF itself is parsed and rasterised in the engine's worker
+// (`src/worker.js` re-exports it), and the selectable text layer is the
+// engine's own `text-layer.js`, so no page geometry is re-derived here.
+
+import { buildTextLayer } from '../vendor/torcular-web/examples/text-layer.js';
+
+const BASE_DPI = 96;
+const MAX_CACHED_PAGES = 10;
+
+const ui = {
+  viewer: document.getElementById('viewer'),
+  pages: document.getElementById('pages'),
+  empty: document.getElementById('empty'),
+  file: document.getElementById('file'),
+  open: document.getElementById('open'),
+  prev: document.getElementById('prev'),
+  next: document.getElementById('next'),
+  page: document.getElementById('page'),
+  count: document.getElementById('count'),
+  zoomIn: document.getElementById('zoom-in'),
+  zoomOut: document.getElementById('zoom-out'),
+  zoom: document.getElementById('zoom'),
+  fit: document.getElementById('fit'),
+  find: document.getElementById('find'),
+  hits: document.getElementById('hits'),
+  sidebar: document.getElementById('sidebar'),
+  outline: document.getElementById('outline'),
+  thumbs: document.getElementById('thumbs'),
+  toggleOutline: document.getElementById('toggle-outline'),
+  toggleThumbs: document.getElementById('toggle-thumbs'),
+  renderer: document.getElementById('renderer'),
+  status: document.getElementById('status'),
+};
+
+const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+
+const state = {
+  id: 0,
+  pages: 0,
+  zoom: 1.25,
+  sizes: [],        // [width, height] in CSS px at zoom 1
+  entries: [],      // per page: { el, canvas, textLayer, hitLayer, rendered, textBuilt }
+  current: 1,
+  hits: [],
+  hitIndex: 0,
+  observer: null,
+  thumbnails: new Map(),
+  outline: [],
+};
+
+// ---------------------------------------------------------------- worker I/O
+
+worker.addEventListener('message', (event) => {
+  const message = event.data;
+  switch (message.type) {
+    case 'ready':
+      onReady(message);
+      break;
+    case 'read':
+      setStatus(message.total ? `${Math.round((message.loaded / message.total) * 100)}%` : '');
+      break;
+    case 'sizes':
+      onSizes(message);
+      break;
+    case 'done':
+      onRendered(message);
+      break;
+    case 'text':
+      onPageText(message);
+      break;
+    case 'search':
+      onHits(message.hits || []);
+      break;
+    case 'thumbnail':
+      onThumbnail(message);
+      break;
+    case 'error':
+      setStatus(`error: ${message.message}`);
+      console.error(message.message);
+      break;
+    default:
+      break;
+  }
+});
+
+function post(message, transfer = []) {
+  worker.postMessage(message, transfer);
+}
+
+// --------------------------------------------------------------------- open
+
+function openFile(file) {
+  if (!file) {
+    return;
+  }
+  const id = ++state.id;
+  resetViewer();
+  state.pages = 0;
+  ui.empty.hidden = true;
+  setStatus('opening…');
+  ui.renderer.textContent = '—';
+  post({ type: 'open-file', id, file, ranged: true });
+}
+
+function onReady(message) {
+  if (message.id !== state.id) {
+    return;
+  }
+  state.pages = message.pages;
+  state.outline = message.outline || [];
+  ui.count.textContent = String(message.pages);
+  ui.page.max = String(message.pages);
+  ui.page.value = '1';
+  setStatus('');
+  buildOutline();
+  post({ type: 'sizes', id: state.id, dpi: BASE_DPI });
+  focusPage(1);
+}
+
+function onSizes(message) {
+  if (message.id !== state.id) {
+    return;
+  }
+  state.sizes = message.sizes;
+  buildPages();
+  observePages();
+  focusPage(1);
+}
+
+// -------------------------------------------------------------------- layout
+
+function resetViewer() {
+  state.observer?.disconnect();
+  state.observer = null;
+  state.entries = [];
+  state.hits = [];
+  state.hitIndex = 0;
+  state.thumbnails.clear();
+  ui.pages.replaceChildren();
+  ui.hits.textContent = '';
+  ui.thumbs.replaceChildren();
+  ui.outline.replaceChildren();
+}
+
+function pageCssSize(index) {
+  const [width, height] = state.sizes[index] || [612, 792];
+  return [width * state.zoom, height * state.zoom];
+}
+
+function buildPages() {
+  ui.pages.replaceChildren();
+  state.entries = [];
+  for (let index = 0; index < state.pages; index += 1) {
+    const [width, height] = pageCssSize(index);
+    const el = document.createElement('div');
+    el.className = 'page';
+    el.dataset.page = String(index + 1);
+    el.style.width = `${width}px`;
+    el.style.height = `${height}px`;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width));
+    canvas.height = Math.max(1, Math.round(height));
+    el.append(canvas);
+
+    const textLayer = document.createElement('div');
+    textLayer.className = 'text-layer';
+    el.append(textLayer);
+
+    const hitLayer = document.createElement('div');
+    hitLayer.className = 'hit-layer';
+    el.append(hitLayer);
+
+    ui.pages.append(el);
+    state.entries.push({
+      el,
+      canvas,
+      textLayer,
+      hitLayer,
+      rendered: false,
+      textBuilt: false,
+      scrollSize: [width, height],
+    });
+  }
+}
+
+function observePages() {
+  state.observer?.disconnect();
+  state.observer = new IntersectionObserver(
+    (records) => {
+      for (const record of records) {
+        if (!record.isIntersecting) {
+          continue;
+        }
+        const index = Number(record.target.dataset.page) - 1;
+        state.current = index + 1;
+        ui.page.value = String(index + 1);
+        markCurrentOutline();
+        renderPage(index);
+        prefetchNeighbours(index);
+        fillThumbnail(index);
+      }
+    },
+    { root: ui.viewer, rootMargin: '800px 0px' },
+  );
+  for (const entry of state.entries) {
+    state.observer.observe(entry.el);
+  }
+}
+
+function renderPage(index) {
+  const entry = state.entries[index];
+  if (!entry || entry.rendered) {
+    return;
+  }
+  const [width, height] = pageCssSize(index);
+  const ratio = window.devicePixelRatio || 1;
+  const dpi = Math.round(BASE_DPI * state.zoom * ratio);
+  post({ type: 'render', id: state.id, page: index + 1, dpi, canvas: entry.canvas }, [entry.canvas]);
+  entry.rendered = true;
+  entry.pixelSize = [width * ratio, height * ratio];
+}
+
+function prefetchNeighbours(index) {
+  for (const offset of [-1, 1]) {
+    const neighbour = state.entries[index + offset];
+    if (neighbour && !neighbour.rendered) {
+      renderPage(index + offset);
+    }
+  }
+  releaseFar(index);
+}
+
+function releaseFar(index) {
+  const far = [];
+  for (let page = 1; page <= state.pages; page += 1) {
+    if (Math.abs(page - (index + 1)) > MAX_CACHED_PAGES) {
+      far.push(page);
+    }
+  }
+  if (far.length) {
+    post({ type: 'release', id: state.id, pages: far });
+  }
+}
+
+function onRendered(message) {
+  if (message.id !== state.id) {
+    return;
+  }
+  ui.renderer.textContent = message.renderer || '—';
+  ui.renderer.dataset.renderer = message.renderer || '';
+  const index = message.page - 1;
+  const entry = state.entries[index];
+  if (!entry) {
+    return;
+  }
+  if (!entry.textBuilt) {
+    entry.textBuilt = true;
+    post({ type: 'text', id: state.id, page: message.page });
+  }
+  paintHits(index);
+}
+
+// ---------------------------------------------------------------- text layer
+
+function onPageText(message) {
+  if (message.id !== state.id) {
+    return;
+  }
+  const entry = state.entries[message.page - 1];
+  if (!entry) {
+    return;
+  }
+  entry.textLayer.replaceChildren();
+  if (message.items?.length) {
+    buildTextLayer(entry.textLayer, entry.canvas, message.items, message.width, message.height);
+  }
+  paintHits(message.page - 1);
+}
+
+// --------------------------------------------------------------------- find
+
+let findTimer = null;
+ui.find.addEventListener('input', () => {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(() => {
+    const query = ui.find.value.trim();
+    if (!query || !state.pages) {
+      onHits([]);
+      return;
+    }
+    post({ type: 'search', id: state.id, query });
+  }, 180);
+});
+
+ui.find.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    jumpToHit(state.hitIndex + (event.shiftKey ? -1 : 1));
+  }
+});
+
+function onHits(hits) {
+  state.hits = hits;
+  state.hitIndex = 0;
+  ui.hits.textContent = hits.length ? `${hits.length} hit${hits.length === 1 ? '' : 's'}` : '';
+  for (let index = 0; index < state.entries.length; index += 1) {
+    paintHits(index);
+  }
+  if (hits.length) {
+    jumpToHit(0);
+  }
+}
+
+function jumpToHit(index) {
+  if (!state.hits.length) {
+    return;
+  }
+  state.hitIndex = (index + state.hits.length) % state.hits.length;
+  const hit = state.hits[state.hitIndex];
+  focusPage(hit.page);
+  ui.hits.textContent = `${state.hitIndex + 1}/${state.hits.length}`;
+}
+
+function paintHits(index) {
+  const entry = state.entries[index];
+  if (!entry) {
+    return;
+  }
+  entry.hitLayer.replaceChildren();
+  const pageHits = state.hits.filter((hit) => hit.page === index + 1);
+  if (!pageHits.length) {
+    return;
+  }
+  const [cssWidth, cssHeight] = pageCssSize(index);
+  const [ptWidth, ptHeight] = state.sizes[index] || [cssWidth, cssHeight];
+  const scaleX = cssWidth / ptWidth;
+  const scaleY = cssHeight / ptHeight;
+  for (const hit of pageHits) {
+    const box = document.createElement('div');
+    box.className = 'hit';
+    box.style.left = `${hit.left * scaleX}px`;
+    box.style.top = `${hit.top * scaleY}px`;
+    box.style.width = `${Math.max(2, hit.width * scaleX)}px`;
+    box.style.height = `${Math.max(2, hit.height * scaleY)}px`;
+    entry.hitLayer.append(box);
+  }
+}
+
+// ------------------------------------------------------------------ outline
+
+function buildOutline() {
+  ui.outline.replaceChildren();
+  const rows = [];
+  const walk = (nodes, depth) => {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      if (node.children?.length) {
+        walk(node.children, depth + 1);
+      }
+    }
+  };
+  walk(state.outline, 0);
+  if (!rows.length) {
+    ui.outline.innerHTML = '<p class="muted">This document has no outline.</p>';
+    return;
+  }
+  for (const { node, depth } of rows) {
+    const button = document.createElement('button');
+    button.className = 'row';
+    button.style.paddingLeft = `${6 + depth * 14}px`;
+    button.textContent = node.title || '(untitled)';
+    if (node.page) {
+      button.dataset.page = String(node.page);
+      button.addEventListener('click', () => focusPage(node.page));
+    } else {
+      button.disabled = true;
+    }
+    ui.outline.append(button);
+  }
+  markCurrentOutline();
+}
+
+function markCurrentOutline() {
+  for (const row of ui.outline.querySelectorAll('.row')) {
+    row.classList.toggle('current', Number(row.dataset.page) === state.current);
+  }
+  for (const thumb of ui.thumbs.querySelectorAll('button')) {
+    thumb.classList.toggle('current', Number(thumb.dataset.page) === state.current);
+  }
+}
+
+// --------------------------------------------------------------- thumbnails
+
+function fillThumbnail(index) {
+  if (!ui.thumbs.hidden === false && !state.thumbnails.has(index + 1)) {
+    // Only fetch while the Pages panel is open.
+  }
+  if (ui.thumbs.hidden) {
+    return;
+  }
+  const page = index + 1;
+  if (state.thumbnails.has(page)) {
+    return;
+  }
+  state.thumbnails.set(page, null);
+  post({ type: 'thumbnail', id: state.id, page, width: 120 });
+}
+
+function onThumbnail(message) {
+  if (message.id !== state.id) {
+    return;
+  }
+  const button = document.createElement('button');
+  button.dataset.page = String(message.page);
+  button.title = `Page ${message.page}`;
+  const canvas = document.createElement('canvas');
+  canvas.width = message.width;
+  canvas.height = message.height;
+  const context = canvas.getContext('2d');
+  context.putImageData(
+    new ImageData(new Uint8ClampedArray(message.data), message.width, message.height),
+    0,
+    0,
+  );
+  button.append(canvas);
+  button.addEventListener('click', () => focusPage(message.page));
+  ui.thumbs.append(button);
+  button.classList.toggle('current', Number(message.page) === state.current);
+}
+
+// --------------------------------------------------------------- navigation
+
+function focusPage(page) {
+  if (!state.pages) {
+    return;
+  }
+  const target = Math.min(Math.max(1, page), state.pages);
+  const entry = state.entries[target - 1];
+  if (entry) {
+    entry.el.scrollIntoView({ block: 'start', behavior: 'auto' });
+  }
+  state.current = target;
+  ui.page.value = String(target);
+  markCurrentOutline();
+}
+
+function setZoom(zoom) {
+  const next = Math.min(6, Math.max(0.25, zoom));
+  if (Math.abs(next - state.zoom) < 0.001) {
+    return;
+  }
+  const anchor = state.current;
+  state.zoom = next;
+  ui.zoom.textContent = `${Math.round(next * 100)}%`;
+  resetPageCanvases();
+  for (const entry of state.entries) {
+    const index = Number(entry.el.dataset.page) - 1;
+    const [width, height] = pageCssSize(index);
+    entry.el.style.width = `${width}px`;
+    entry.el.style.height = `${height}px`;
+    entry.canvas.width = Math.max(1, Math.round(width));
+    entry.canvas.height = Math.max(1, Math.round(height));
+    entry.textBuilt = false;
+  }
+  focusPage(anchor);
+}
+
+function resetPageCanvases() {
+  // The worker owns an OffscreenCanvas per page once rendered; releasing the
+  // pages drops those handles so the next render can transfer a fresh canvas.
+  const pages = [];
+  for (let page = 1; page <= state.pages; page += 1) {
+    pages.push(page);
+  }
+  if (pages.length) {
+    post({ type: 'release', id: state.id, pages });
+  }
+  for (const entry of state.entries) {
+    entry.rendered = false;
+    entry.textLayer.replaceChildren();
+  }
+}
+
+function fitWidth() {
+  const index = Math.max(0, state.current - 1);
+  const [width] = state.sizes[index] || [612, 792];
+  const available = ui.viewer.clientWidth - 48;
+  if (width > 0 && available > 0) {
+    setZoom(available / width);
+  }
+}
+
+// ----------------------------------------------------------------- controls
+
+ui.open.addEventListener('click', () => ui.file.click());
+ui.file.addEventListener('change', () => {
+  openFile(ui.file.files?.[0]);
+  ui.file.value = '';
+});
+ui.prev.addEventListener('click', () => focusPage(state.current - 1));
+ui.next.addEventListener('click', () => focusPage(state.current + 1));
+ui.page.addEventListener('change', () => focusPage(Number(ui.page.value) || 1));
+ui.zoomIn.addEventListener('click', () => setZoom(state.zoom * 1.25));
+ui.zoomOut.addEventListener('click', () => setZoom(state.zoom / 1.25));
+ui.fit.addEventListener('click', fitWidth);
+
+ui.toggleOutline.addEventListener('click', () => {
+  const open = ui.outline.hidden;
+  ui.outline.hidden = !open;
+  ui.sidebar.hidden = !(!ui.outline.hidden || !ui.thumbs.hidden);
+  ui.toggleOutline.setAttribute('aria-pressed', String(open));
+});
+ui.toggleThumbs.addEventListener('click', () => {
+  const open = ui.thumbs.hidden;
+  ui.thumbs.hidden = !open;
+  ui.sidebar.hidden = !(!ui.outline.hidden || !ui.thumbs.hidden);
+  ui.toggleThumbs.setAttribute('aria-pressed', String(open));
+  if (open && state.pages) {
+    for (let page = 1; page <= Math.min(state.pages, 40); page += 1) {
+      fillThumbnail(page - 1);
+    }
+  }
+});
+
+ui.viewer.addEventListener('dragover', (event) => {
+  event.preventDefault();
+  ui.viewer.classList.add('drop');
+});
+ui.viewer.addEventListener('dragleave', () => ui.viewer.classList.remove('drop'));
+ui.viewer.addEventListener('drop', (event) => {
+  event.preventDefault();
+  ui.viewer.classList.remove('drop');
+  openFile(event.dataTransfer?.files?.[0]);
+});
+
+window.addEventListener('keydown', (event) => {
+  const typing = /^(INPUT|TEXTAREA)$/.test(event.target.tagName);
+  const meta = event.ctrlKey || event.metaKey;
+  if (meta && event.key.toLowerCase() === 'o') {
+    event.preventDefault();
+    ui.file.click();
+  } else if (meta && event.key.toLowerCase() === 'f') {
+    event.preventDefault();
+    ui.find.focus();
+  } else if (meta && (event.key === '+' || event.key === '=')) {
+    event.preventDefault();
+    setZoom(state.zoom * 1.25);
+  } else if (meta && event.key === '-') {
+    event.preventDefault();
+    setZoom(state.zoom / 1.25);
+  } else if (!typing && (event.key === 'PageDown' || event.key === 'ArrowRight' || event.key === 'j')) {
+    event.preventDefault();
+    focusPage(state.current + 1);
+  } else if (!typing && (event.key === 'PageUp' || event.key === 'ArrowLeft' || event.key === 'k')) {
+    event.preventDefault();
+    focusPage(state.current - 1);
+  } else if (!typing && event.key === 'Home') {
+    event.preventDefault();
+    focusPage(1);
+  } else if (!typing && event.key === 'End') {
+    event.preventDefault();
+    focusPage(state.pages);
+  }
+});
+
+function setStatus(text) {
+  ui.status.textContent = text;
+}
+
+ui.zoom.textContent = `${Math.round(state.zoom * 100)}%`;
