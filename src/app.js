@@ -40,6 +40,14 @@ const ui = {
   selectionMenu: document.getElementById('selection-menu'),
   redactToggle: document.getElementById('redact-toggle'),
   applyRedact: document.getElementById('apply-redact'),
+  addNote: document.getElementById('add-note'),
+  addBox: document.getElementById('add-box'),
+  addCircle: document.getElementById('add-circle'),
+  addLine: document.getElementById('add-line'),
+  annotDialog: document.getElementById('annot-dialog'),
+  annotForm: document.getElementById('annot-form'),
+  annotTitle: document.getElementById('annot-title'),
+  annotDelete: document.getElementById('annot-delete'),
   metaOpen: document.getElementById('meta-open'),
   metaDialog: document.getElementById('meta-dialog'),
   metaForm: document.getElementById('meta-form'),
@@ -84,6 +92,10 @@ const state = {
   redactMode: false,
   redactBoxes: new Map(),
   redactDrag: null,
+  annotationTool: null,
+  annotDrag: null,
+  editTarget: null,
+  createDraft: null,
   metadata: null,
   afterReloadStatus: null,
 };
@@ -237,6 +249,8 @@ function resetViewer() {
   state.hitIndex = 0;
   state.links = new Map();
   state.annotations = [];
+  state.editTarget = null;
+  state.annotDrag = null;
   state.signatures = [];
   state.thumbnails.clear();
   ui.pages.replaceChildren();
@@ -274,12 +288,17 @@ function buildPages() {
     hitLayer.className = 'hit-layer';
     el.append(hitLayer);
 
+    const annotLayer = document.createElement('div');
+    annotLayer.className = 'annotation-layer';
+    el.append(annotLayer);
+
     ui.pages.append(el);
     state.entries.push({
       el,
       canvas,
       textLayer,
       hitLayer,
+      annotLayer,
       rendered: false,
       textBuilt: false,
       scrollSize: [width, height],
@@ -525,6 +544,7 @@ function onAnnotations(message) {
       state.annotations.push({ ...annotation, page: message.page });
     }
   }
+  paintAnnotations(message.page - 1);
   renderAnnotations();
 }
 
@@ -1164,6 +1184,10 @@ function onSaved(message) {
 function reopenBytes(bytes) {
   const copy = bytes.slice ? bytes.slice() : new Uint8Array(bytes).slice();
   state.lastBytes = copy;
+  // The bytes carry a new document: drop the previous annotation/link/outline
+  // state so stale entries neither duplicate nor linger after a delete.
+  resetViewer();
+  state.pages = 0;
   state.saveKind = 'form';
   const file = new File([copy], 'edited.pdf', { type: 'application/pdf' });
   state.file = file;
@@ -1291,6 +1315,7 @@ function setZoom(zoom) {
     entry.textBuilt = false;
     paintLinks(index);
     paintRedactionBoxes(index);
+    paintAnnotations(index);
   }
   buildFormOverlays();
   focusPage(anchor);
@@ -1443,6 +1468,335 @@ async function openFromQuery() {
 
 openFromQuery();
 // Test hook: the headless smoke test reads this instead of scraping the DOM.
+
+// ------------------------------------------------------- annotation editing
+//
+// Annotations are addressed by their object id (the engine's annotations()
+// reports `[object, generation]`).  Edits and deletes go through the shared
+// `annotate-spec` worker message; creations use the same spec, converting
+// display-space points to PDF user space (the engine's spec schema).
+
+const ANNOT_TOOLS = {
+  note: 'text',
+  square: 'square',
+  circle: 'circle',
+  line: 'line',
+};
+
+function annotationLayer(pageIndex) {
+  const entry = state.entries[pageIndex];
+  if (!entry) {
+    return null;
+  }
+  if (!entry.annotLayer) {
+    entry.annotLayer = document.createElement('div');
+    entry.annotLayer.className = 'annotation-layer';
+    entry.el.append(entry.annotLayer);
+  }
+  return entry.annotLayer;
+}
+
+function paintAnnotations(pageIndex) {
+  const layer = annotationLayer(pageIndex);
+  if (!layer) {
+    return;
+  }
+  layer.replaceChildren();
+  const [pointWidth, pointHeight] = state.pointSizes[pageIndex] || [612, 792];
+  const [cssWidth, cssHeight] = pageCssSize(pageIndex);
+  const scaleX = cssWidth / pointWidth;
+  const scaleY = cssHeight / pointHeight;
+  for (const [order, annotation] of state.annotations.entries()) {
+    if (annotation.page !== pageIndex + 1 || !annotation.rect) {
+      continue;
+    }
+    const box = document.createElement('div');
+    box.className = 'annot-box';
+    box.dataset.order = String(order);
+    box.style.left = `${annotation.rect.left * scaleX}px`;
+    box.style.top = `${annotation.rect.top * scaleY}px`;
+    box.style.width = `${annotation.rect.width * scaleX}px`;
+    box.style.height = `${annotation.rect.height * scaleY}px`;
+    box.title = `${annotation.subtype}${annotation.contents ? `: ${annotation.contents}` : ''}`;
+    box.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openAnnotationEditor(order);
+    });
+    layer.append(box);
+  }
+}
+
+function rgbHex(color) {
+  if (!Array.isArray(color)) {
+    return '#ff3b30';
+  }
+  const channel = (value) =>
+    Math.round(Math.max(0, Math.min(1, Number(value) || 0)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${channel(color[0])}${channel(color[1])}${channel(color[2])}`;
+}
+
+function hexRgb(value) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(value || '').trim());
+  if (!match) {
+    return [1, 0, 0];
+  }
+  const number = parseInt(match[1], 16);
+  return [((number >> 16) & 255) / 255, ((number >> 8) & 255) / 255, (number & 255) / 255];
+}
+
+function fillAnnotationForm(values) {
+  const form = ui.annotForm;
+  form.elements.contents.value = values.contents || '';
+  form.elements.color.value = values.color || '#ff3b30';
+  form.elements.opacity.value = String(values.opacity ?? 1);
+  form.elements.width.value = String(values.width ?? 1);
+  form.elements.style.value = values.style || '';
+  form.elements.regenerate.checked = values.regenerateAppearance !== false;
+  for (const input of form.querySelectorAll('[data-flag]')) {
+    input.checked = ((values.flags ?? 4) & Number(input.dataset.flag)) !== 0;
+  }
+}
+
+function readAnnotationForm() {
+  const form = ui.annotForm;
+  let flags = 0;
+  for (const input of form.querySelectorAll('[data-flag]')) {
+    if (input.checked) {
+      flags |= Number(input.dataset.flag);
+    }
+  }
+  const style = form.elements.style.value;
+  return {
+    contents: form.elements.contents.value,
+    color: hexRgb(form.elements.color.value),
+    opacity: Number(form.elements.opacity.value) || 1,
+    width: Number(form.elements.width.value) || 0,
+    style: style || undefined,
+    flags,
+    regenerateAppearance: form.elements.regenerate.checked,
+  };
+}
+
+function openAnnotationEditor(order) {
+  const annotation = state.annotations[order];
+  if (!annotation) {
+    return;
+  }
+  state.createDraft = null;
+  state.editTarget = { order, id: annotation.id };
+  ui.annotTitle.textContent = `${annotation.subtype || 'Annotation'} - page ${annotation.page}`;
+  fillAnnotationForm({
+    contents: annotation.contents || '',
+    color: rgbHex(annotation.color),
+    flags: annotation.flags,
+  });
+  ui.annotDelete.hidden = !annotation.id;
+  ui.annotDialog.showModal();
+}
+
+function openAnnotationCreator(type, pageIndex) {
+  state.editTarget = null;
+  state.createDraft = { ...state.createDraft, type, page: pageIndex + 1, pageIndex };
+  ui.annotTitle.textContent = `New ${type === 'text' ? 'note' : type}`;
+  fillAnnotationForm({ contents: '', color: '#ff3b30', flags: 4 });
+  ui.annotDelete.hidden = true;
+  ui.annotDialog.showModal();
+}
+
+function sendAnnotationSpec(spec, status) {
+  setStatus(status);
+  sendEdit({ type: 'annotate-spec', spec: JSON.stringify(spec), incremental: true }, 'annotate');
+}
+
+function userPoint(pageIndex, x, y) {
+  const [, pageHeight] = state.pointSizes[pageIndex] || [612, 792];
+  return [x, pageHeight - y];
+}
+
+ui.annotForm.addEventListener('submit', (event) => {
+  const submitter = event.submitter;
+  if (!submitter || submitter.id !== 'annot-apply') {
+    return;
+  }
+  event.preventDefault();
+  const values = readAnnotationForm();
+  const target = state.editTarget;
+  const draft = state.createDraft;
+  state.editTarget = null;
+  state.createDraft = null;
+  ui.annotDialog.close();
+  if (target) {
+    if (!target.id) {
+      setStatus('this annotation has no object id');
+      return;
+    }
+    const edit = {
+      id: target.id,
+      contents: values.contents,
+      color: values.color,
+      opacity: values.opacity,
+      width: values.width,
+      flags: values.flags,
+      regenerateAppearance: values.regenerateAppearance,
+    };
+    if (values.style) {
+      edit.style = values.style;
+    }
+    sendAnnotationSpec({ edits: [edit] }, 'updating annotation...');
+    return;
+  }
+  if (draft) {
+    const [left, top] = userPoint(draft.pageIndex, draft.rect[0], draft.rect[1] + draft.rect[3]);
+    const [right, bottom] = userPoint(draft.pageIndex, draft.rect[0] + draft.rect[2], draft.rect[1]);
+    const entry = {
+      type: draft.type,
+      page: draft.page,
+      rect: [left, top, right, bottom],
+      contents: values.contents || undefined,
+      color: values.color,
+      opacity: values.opacity,
+      width: values.width,
+      flags: values.flags,
+    };
+    if (values.style) {
+      entry.style = values.style;
+    }
+    if (draft.line) {
+      const [x0, y0] = userPoint(draft.pageIndex, draft.line[0], draft.line[1]);
+      const [x1, y1] = userPoint(draft.pageIndex, draft.line[2], draft.line[3]);
+      entry.line = [x0, y0, x1, y1];
+    }
+    sendAnnotationSpec({ annotations: [entry] }, 'adding annotation...');
+  }
+});
+
+ui.annotDelete.addEventListener('click', () => {
+  const target = state.editTarget;
+  state.editTarget = null;
+  ui.annotDialog.close();
+  if (!target || !target.id) {
+    return;
+  }
+  sendAnnotationSpec({ deletes: [target.id] }, 'deleting annotation...');
+});
+
+function setAnnotationTool(tool) {
+  state.annotationTool = tool;
+  const buttons = {
+    note: ui.addNote,
+    square: ui.addBox,
+    circle: ui.addCircle,
+    line: ui.addLine,
+  };
+  for (const [name, button] of Object.entries(buttons)) {
+    button.setAttribute('aria-pressed', String(name === tool));
+  }
+  ui.viewer.classList.toggle('annotate-mode', Boolean(tool));
+  if (tool) {
+    setInkMode(false);
+    setRedactMode(false);
+    hideSelectionMenu();
+  }
+}
+
+ui.addNote.addEventListener('click', () =>
+  setAnnotationTool(state.annotationTool === 'note' ? null : 'note'),
+);
+ui.addBox.addEventListener('click', () =>
+  setAnnotationTool(state.annotationTool === 'square' ? null : 'square'),
+);
+ui.addCircle.addEventListener('click', () =>
+  setAnnotationTool(state.annotationTool === 'circle' ? null : 'circle'),
+);
+ui.addLine.addEventListener('click', () =>
+  setAnnotationTool(state.annotationTool === 'line' ? null : 'line'),
+);
+
+function annotationPreview(pageIndex) {
+  const layer = annotationLayer(pageIndex);
+  if (!layer) {
+    return null;
+  }
+  if (!layer.preview) {
+    const preview = document.createElement('div');
+    preview.className = 'annot-box preview';
+    layer.append(preview);
+    layer.preview = preview;
+  }
+  layer.preview.hidden = false;
+  return layer.preview;
+}
+
+ui.viewer.addEventListener('pointerdown', (event) => {
+  if (!state.annotationTool || !state.pages || event.button !== 0) {
+    return;
+  }
+  const pageEl = event.target.closest?.('.page');
+  if (!pageEl) {
+    return;
+  }
+  event.preventDefault();
+  const pageIndex = Number(pageEl.dataset.page) - 1;
+  const [x, y] = displayPoint(pageIndex, event.clientX, event.clientY);
+  if (state.annotationTool === 'note') {
+    state.createDraft = { page: pageIndex + 1, pageIndex, rect: [x, y, 24, 24] };
+    openAnnotationCreator('text', pageIndex);
+    return;
+  }
+  state.annotDrag = { pageIndex, start: [x, y] };
+  ui.viewer.setPointerCapture?.(event.pointerId);
+});
+
+ui.viewer.addEventListener('pointermove', (event) => {
+  if (!state.annotDrag) {
+    return;
+  }
+  const { pageIndex, start } = state.annotDrag;
+  const [x, y] = displayPoint(pageIndex, event.clientX, event.clientY);
+  const [pointWidth, pointHeight] = state.pointSizes[pageIndex] || [612, 792];
+  const [cssWidth, cssHeight] = pageCssSize(pageIndex);
+  const preview = annotationPreview(pageIndex);
+  if (!preview) {
+    return;
+  }
+  preview.style.left = `${(Math.min(start[0], x) / pointWidth) * cssWidth}px`;
+  preview.style.top = `${(Math.min(start[1], y) / pointHeight) * cssHeight}px`;
+  preview.style.width = `${(Math.abs(x - start[0]) / pointWidth) * cssWidth}px`;
+  preview.style.height = `${(Math.abs(y - start[1]) / pointHeight) * cssHeight}px`;
+});
+
+ui.viewer.addEventListener('pointerup', (event) => {
+  if (!state.annotDrag) {
+    return;
+  }
+  const { pageIndex, start } = state.annotDrag;
+  state.annotDrag = null;
+  const layer = annotationLayer(pageIndex);
+  if (layer?.preview) {
+    layer.preview.remove();
+    layer.preview = null;
+  }
+  const [x, y] = displayPoint(pageIndex, event.clientX, event.clientY);
+  const rect = [
+    Math.min(start[0], x),
+    Math.min(start[1], y),
+    Math.abs(x - start[0]),
+    Math.abs(y - start[1]),
+  ];
+  if (rect[2] < 4 || rect[3] < 4) {
+    return;
+  }
+  const type = ANNOT_TOOLS[state.annotationTool] || 'square';
+  state.createDraft = {
+    page: pageIndex + 1,
+    pageIndex,
+    rect,
+    line: type === 'line' ? [start[0], start[1], x, y] : undefined,
+  };
+  openAnnotationCreator(type, pageIndex);
+});
 window.__reader = {
   report: () => ({
     pages: state.pages,
@@ -1454,6 +1808,12 @@ window.__reader = {
     signatures: state.signatures.length,
     signatureStatus: state.signatures.map((s) => s.status),
     annotations: state.annotations.length,
+    annotationDetails: state.annotations.map((annotation) => ({
+      id: annotation.id,
+      subtype: annotation.subtype,
+      contents: annotation.contents,
+    })),
+    smoke: window.__smoke || null,
     linkBoxes: document.querySelectorAll('.link-layer a.link').length,
     redactBoxes: [...state.redactBoxes.values()].reduce((sum, list) => sum + list.length, 0),
     metadataTitle: state.metadata?.title || null,
@@ -1461,6 +1821,10 @@ window.__reader = {
   }),
   save: saveForm,
   markup: applyMarkup,
+  annotateSpec: (spec) => sendAnnotationSpec(spec, 'applying annotation edit...'),
+  annotationList: () => state.annotations.map((annotation) => ({ ...annotation })),
+  setAnnotationTool,
+  openAnnotationEditor,
   redact: (rows) => sendEdit({ type: 'redact', regions: rows, fromAnnotations: false, incremental: false }, 'redact'),
   metadata: (edits) => sendEdit({ type: 'metadata-set', edits, syncXmp: true, incremental: true }, 'metadata'),
   addInk: (page, strokes) => sendAnnotate({ type: 'ink', page, strokes, color: [0.86, 0.15, 0.15], borderWidth: 2, incremental: true }),

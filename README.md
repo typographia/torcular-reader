@@ -59,10 +59,15 @@ engine's own demo load the same artefact.
   (the engine needs the full bytes to edit), replays the edits and downloads
   an incrementally saved PDF
 - annotation authoring: selecting text opens a markup menu (Highlight,
-  Underline, StrikeOut); the Ink toggle draws strokes on the page.  All go
-  through the engine's `add_markup` / `add_ink` (display-space points,
-  rotation-aware inverse mapping) and the viewer reloads the returned bytes so
-  the new mark paints immediately
+  Underline, StrikeOut); the Ink toggle draws strokes on the page; the Note,
+  Box, Circle and Line tools create notes and shapes.  All go through the
+  engine's annotation spec / `add_ink` (display-space points, rotation-aware
+  inverse mapping) and the viewer reloads the returned bytes so the new mark
+  paints immediately
+- annotation editing: every annotation gets a clickable box on the page and a
+  row in the sidebar; the dialog edits contents, colour, opacity, border width
+  and style and the PDF flag bits, regenerates the appearance, or deletes the
+  annotation (`annotate_spec` edits/deletes by object id)
 - annotation list in the sidebar (subtype, author, jump to page) and a
   signatures panel showing each field's verification status and signer
 - redaction tool: draw boxes per page, apply through the engine's `redact`

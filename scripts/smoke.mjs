@@ -7,7 +7,7 @@
 // headless instance over CDP instead: it collects console errors, waits, then
 // reports the reader's own state (page count, render path, status line).
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const arg = (name, fallback) => {
@@ -18,6 +18,7 @@ const arg = (name, fallback) => {
 const url = arg('url', 'http://localhost:8080/?file=samples/tricky.pdf');
 const waitMs = Number(arg('wait', 8000));
 const act = arg('act', '');
+const actFile = arg('act-file', '');
 const saveBytes = arg('save-bytes', '');
 const extraArgs = args.reduce((all, value, index) => {
   if (value === '--chrome-arg' && args[index + 1]) {
@@ -114,8 +115,21 @@ try {
   await cdp.send('Log.enable');
   await sleep(waitMs);
 
-  if (act) {
-    await cdp.send('Runtime.evaluate', { expression: act, awaitPromise: true });
+  const expression = actFile ? readFileSync(actFile, 'utf8') : act;
+  if (expression) {
+    const outcome = await cdp.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (outcome.exceptionDetails) {
+      const detail = outcome.exceptionDetails;
+      console.error(
+        `act failed: ${detail.exception?.description || detail.text || 'unknown error'}`,
+      );
+    } else if (outcome.result?.value !== undefined) {
+      console.error(`act -> ${JSON.stringify(outcome.result.value)}`);
+    }
     await sleep(2000);
   }
 

@@ -27,6 +27,10 @@
       <button id="toggle-outline" title="Contents">Contents</button>
       <button id="toggle-thumbs" title="Pages">Pages</button>
       <button id="ink-toggle" title="Draw an ink stroke on the page" aria-pressed="false">Ink</button>
+      <button id="add-note" title="Add a sticky note where you click" aria-pressed="false">Note</button>
+      <button id="add-box" title="Draw a square annotation" aria-pressed="false">Box</button>
+      <button id="add-circle" title="Draw a circle annotation" aria-pressed="false">Circle</button>
+      <button id="add-line" title="Draw a line annotation" aria-pressed="false">Line</button>
       <button id="redact-toggle" title="Draw redaction boxes, then Apply" aria-pressed="false">Redact</button>
       <button id="apply-redact" title="Apply the redaction boxes" hidden>Apply</button>
       <button id="meta-open" title="Document properties">Properties</button>
@@ -77,6 +81,39 @@
         <menu>
           <button value="cancel" formnovalidate>Cancel</button>
           <button id="meta-save" value="save">Save</button>
+        </menu>
+      </form>
+    </dialog>
+    <dialog id="annot-dialog">
+      <form method="dialog" id="annot-form">
+        <h2 id="annot-title">Annotation</h2>
+        <label>Contents <textarea name="contents" rows="3"></textarea></label>
+        <label>Colour <input name="color" type="color" value="#ff3b30" /></label>
+        <label>Opacity <input name="opacity" type="range" min="0" max="1" step="0.05" value="1" /></label>
+        <label>Border <input name="width" type="number" min="0" max="12" step="0.5" value="1" /></label>
+        <label>Style
+          <select name="style">
+            <option value="">Solid</option>
+            <option value="D">Dashed</option>
+            <option value="B">Beveled</option>
+            <option value="I">Inset</option>
+            <option value="U">Underline</option>
+          </select>
+        </label>
+        <fieldset class="flags">
+          <legend>Flags</legend>
+          <label><input type="checkbox" data-flag="2" /> Hidden</label>
+          <label><input type="checkbox" data-flag="4" checked /> Print</label>
+          <label><input type="checkbox" data-flag="8" /> No zoom</label>
+          <label><input type="checkbox" data-flag="16" /> No rotate</label>
+          <label><input type="checkbox" data-flag="64" /> Read only</label>
+          <label><input type="checkbox" data-flag="128" /> Locked</label>
+        </fieldset>
+        <label class="check"><input name="regenerate" type="checkbox" checked /> Regenerate appearance</label>
+        <menu>
+          <button value="cancel" formnovalidate>Cancel</button>
+          <button id="annot-delete" type="button" hidden>Delete</button>
+          <button id="annot-apply" value="apply">Apply</button>
         </menu>
       </form>
     </dialog>

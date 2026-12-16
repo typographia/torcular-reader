@@ -336,6 +336,115 @@ body { display: flex; flex-direction: column; }
   outline: 1px solid rgba(220, 38, 38, 0.85);
 }
 
+.viewer.annotate-mode { cursor: crosshair; }
+
+.annotation-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.annotation-layer .annot-box {
+  position: absolute;
+  border: 1px dashed color-mix(in srgb, var(--accent) 80%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 2px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.annotation-layer .annot-box.preview {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+}
+
+.annotation-layer .annot-box:hover,
+.annotation-layer .annot-box.current {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+#annot-dialog {
+  min-width: 360px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+#annot-dialog h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+
+#annot-dialog label {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+#annot-dialog label.check {
+  grid-template-columns: 1fr;
+}
+
+#annot-dialog textarea,
+#annot-dialog input,
+#annot-dialog select {
+  font: inherit;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+}
+
+#annot-dialog fieldset.flags {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 8px 0;
+  padding: 6px 8px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 10px;
+}
+
+#annot-dialog fieldset.flags label {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+}
+
+#annot-dialog menu {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+#annot-dialog menu button {
+  font: inherit;
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+#annot-dialog menu button#annot-apply {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+#annot-dialog menu button#annot-delete {
+  margin-right: auto;
+  border-color: #d33;
+  color: #d33;
+}
+
 #meta-dialog {
   min-width: 340px;
   border: 1px solid var(--line);
