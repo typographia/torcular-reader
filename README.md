@@ -58,22 +58,31 @@ engine's own demo load the same artefact.
   page and filled in place; Save reopens the file without the range reader
   (the engine needs the full bytes to edit), replays the edits and downloads
   an incrementally saved PDF
-- annotation authoring: selecting text shows a Highlight button; the Ink toggle
-  draws strokes on the page. Both go through the engine's dd_highlight /
-  dd_ink (display-space points, rotation-aware inverse mapping) and the
-  viewer reloads the returned bytes so the new mark paints immediately
+- annotation authoring: selecting text opens a markup menu (Highlight,
+  Underline, StrikeOut); the Ink toggle draws strokes on the page.  All go
+  through the engine's `add_markup` / `add_ink` (display-space points,
+  rotation-aware inverse mapping) and the viewer reloads the returned bytes so
+  the new mark paints immediately
+- annotation list in the sidebar (subtype, author, jump to page) and a
+  signatures panel showing each field's verification status and signer
+- redaction tool: draw boxes per page, apply through the engine's `redact`
+  (annotations removed, pixels paper-white), then download the result
+- properties dialog: reads `metadata()`, writes through `metadata-set` with
+  optional XMP sync, then reloads the bytes
 - XFDF export and import share the engine's single XFDF implementation;
   import reuses the same reopen-for-editing path as Save
+- print through the browser sheet, per-page thumbnails on demand, and an
+  overlay layer for link annotations
 
 ## Next
 
-- forms: AcroForm field overlay (the worker already exposes `form-fields` and
-  `save`), then XFDF export/import
-- annotations: read-only layer, then authoring (ink/highlight/stamp)
-- signatures panel over the worker's `signatures` message
-- copy/paste range reporting, printing, and a document-properties dialog
+- copy the current text selection to the clipboard (the text layer already
+  carries the geometry; the clipboard plumbing is missing)
+- squiggly in the markup menu (the engine already accepts it through
+  `add_markup`)
 - keyboard/focus pass against Firefox's a11y expectations
-
+- out of scope, matching the engine: dynamic XFA/FormCalc, 3D/PRC, OCR, a full
+  annotation-editor UI and a dedicated print pipeline
 ## Licence
 
 MIT OR Apache-2.0, matching the engine.
