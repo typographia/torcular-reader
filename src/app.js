@@ -1638,6 +1638,12 @@ function paintAnnotations(pageIndex) {
     if (annotation.page !== pageIndex + 1 || !annotation.rect) {
       continue;
     }
+    // Link annotations are clickable through the link layer; painting them as
+    // editable boxes put a dashed frame and a resize handle on every
+    // hyperlink (the page looked corrupted).
+    if (annotation.subtype === 'Link') {
+      continue;
+    }
     const box = document.createElement('div');
     box.className = 'annot-box';
     box.dataset.order = String(order);
