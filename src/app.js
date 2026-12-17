@@ -91,6 +91,7 @@ const state = {
   reopenTo: 1,
   signatures: [],
   xfa: null,
+  userMatrices: [],
   annotations: [],
   links: new Map(),
   saveKind: 'form',
@@ -151,6 +152,11 @@ worker.addEventListener('message', (event) => {
       if (message.id === state.id) {
         state.signatures = message.signatures || [];
         renderSignatures();
+      }
+      break;
+    case 'page-matrices':
+      if (message.id === state.id) {
+        state.userMatrices = message.matrices || [];
       }
       break;
     case 'xfa':
@@ -225,6 +231,7 @@ function onReady(message) {
   buildOutline();
   post({ type: 'sizes', id: state.id, dpi: BASE_DPI });
   post({ type: 'form-fields', id: state.id });
+  post({ type: 'page-matrices', id: state.id });
   focusPage(state.reopenTo || 1);
   if (state.pendingSave) {
     const assignments = state.pendingSave;
@@ -1579,6 +1586,13 @@ function paintAnnotations(pageIndex) {
     box.tabIndex = 0;
     box.setAttribute('role', 'button');
     box.setAttribute('aria-label', box.title);
+    if (annotation.id && annotation.subtype !== 'Widget') {
+      const handle = document.createElement('div');
+      handle.className = 'annot-resize';
+      handle.title = 'Resize';
+      handle.addEventListener('pointerdown', (event) => beginAnnotationResize(event, order));
+      box.append(handle);
+    }
     box.addEventListener('pointerdown', (event) => beginAnnotationDrag(event, order));
     box.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
@@ -1664,12 +1678,11 @@ ui.viewer.addEventListener('pointerup', () => {
   const [cssWidth, cssHeight] = pageCssSize(move.pageIndex);
   const left = (parseFloat(move.box.style.left) / cssWidth) * pointWidth;
   const top = (parseFloat(move.box.style.top) / cssHeight) * pointHeight;
-  const [userLeft, userBottom] = userPoint(move.pageIndex, left, top + move.rect.height);
-  const [userRight, userTop] = userPoint(move.pageIndex, left + move.rect.width, top);
+  const rect = userRect(move.pageIndex, left, top, move.rect.width, move.rect.height);
   state.annotMoved = true;
   const annotation = state.annotations[move.order];
   sendAnnotationSpec(
-    { edits: [{ id: annotation.id, rect: [userLeft, userBottom, userRight, userTop] }] },
+    { edits: [{ id: annotation.id, rect }] },
     'moving annotation...',
   );
 });
@@ -1758,8 +1771,26 @@ function sendAnnotationSpec(spec, status) {
 }
 
 function userPoint(pageIndex, x, y) {
-  const [, pageHeight] = state.pointSizes[pageIndex] || [612, 792];
-  return [x, pageHeight - y];
+  const matrix = state.userMatrices[pageIndex];
+  if (!matrix) {
+    const [, pageHeight] = state.pointSizes[pageIndex] || [612, 792];
+    return [x, pageHeight - y];
+  }
+  const [a, b, c, d, e, f] = matrix;
+  return [a * x + b * y + e, c * x + d * y + f];
+}
+
+/// Maps a display-space rect (top-left origin, /Rotate applied) to user space.
+function userRect(pageIndex, x, y, width, height) {
+  const corners = [
+    userPoint(pageIndex, x, y),
+    userPoint(pageIndex, x + width, y),
+    userPoint(pageIndex, x, y + height),
+    userPoint(pageIndex, x + width, y + height),
+  ];
+  const xs = corners.map((point) => point[0]);
+  const ys = corners.map((point) => point[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
 ui.annotForm.addEventListener('submit', (event) => {
@@ -1795,12 +1826,11 @@ ui.annotForm.addEventListener('submit', (event) => {
     return;
   }
   if (draft) {
-    const [left, top] = userPoint(draft.pageIndex, draft.rect[0], draft.rect[1] + draft.rect[3]);
-    const [right, bottom] = userPoint(draft.pageIndex, draft.rect[0] + draft.rect[2], draft.rect[1]);
+    const rect = userRect(draft.pageIndex, draft.rect[0], draft.rect[1], draft.rect[2], draft.rect[3]);
     const entry = {
       type: draft.type,
       page: draft.page,
-      rect: [left, top, right, bottom],
+      rect,
       contents: values.contents || undefined,
       color: values.color,
       opacity: values.opacity,
@@ -1943,6 +1973,75 @@ ui.viewer.addEventListener('pointerup', (event) => {
     line: type === 'line' ? [start[0], start[1], x, y] : undefined,
   };
   openAnnotationCreator(type, pageIndex);
+});
+// ------------------------------------------------------ annotation resize
+
+function beginAnnotationResize(event, order) {
+  const annotation = state.annotations[order];
+  if (!annotation || !annotation.rect || !annotation.id) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const pageIndex = annotation.page - 1;
+  const [x, y] = displayPoint(pageIndex, event.clientX, event.clientY);
+  state.annotResize = {
+    order,
+    pageIndex,
+    start: [x, y],
+    rect: annotation.rect,
+    delta: [0, 0],
+    moved: false,
+    box: event.currentTarget.parentElement,
+  };
+  try {
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  } catch {
+    // Synthetic pointers (tests) have no capture target.
+  }
+}
+
+ui.viewer.addEventListener('pointermove', (event) => {
+  const resize = state.annotResize;
+  if (!resize) {
+    return;
+  }
+  const [x, y] = displayPoint(resize.pageIndex, event.clientX, event.clientY);
+  const dx = x - resize.start[0];
+  const dy = y - resize.start[1];
+  if (!resize.moved && Math.abs(dx) <= 2 && Math.abs(dy) <= 2) {
+    return;
+  }
+  resize.moved = true;
+  resize.delta = [dx, dy];
+  const width = Math.max(4, resize.rect.width + dx);
+  const height = Math.max(4, resize.rect.height + dy);
+  const [pointWidth, pointHeight] = state.pointSizes[resize.pageIndex] || [612, 792];
+  const [cssWidth, cssHeight] = pageCssSize(resize.pageIndex);
+  resize.box.style.width = (width / pointWidth) * cssWidth + 'px';
+  resize.box.style.height = (height / pointHeight) * cssHeight + 'px';
+});
+
+ui.viewer.addEventListener('pointerup', () => {
+  const resize = state.annotResize;
+  if (!resize) {
+    return;
+  }
+  state.annotResize = null;
+  if (!resize.moved) {
+    return;
+  }
+  const width = Math.max(4, resize.rect.width + resize.delta[0]);
+  const height = Math.max(4, resize.rect.height + resize.delta[1]);
+  const left = resize.rect.left;
+  const top = resize.rect.top;
+  const rect = userRect(resize.pageIndex, left, top, width, height);
+  state.annotMoved = true;
+  const annotation = state.annotations[resize.order];
+  sendAnnotationSpec(
+    { edits: [{ id: annotation.id, rect }] },
+    'resizing annotation...',
+  );
 });
 // ---------------------------------------------------------------------- xfa
 

@@ -82,13 +82,14 @@ engine's own demo load the same artefact.
   static dataset values and the logical page count of a dynamic template;
   field/XFA scripts run in the browser's own JS realm through the worker's
   host provider (no embedded QuickJS)
-- drag an annotation box to move it (one edit with the new rect); the text
-  layer is rebuilt from a cached item list on zoom, so zooming no longer
-  re-runs text extraction in the worker
+- drag an annotation box to move it or its corner handle to resize it (one
+  edit with the new rect, converted through the engine's display->user page
+  matrix so crop offsets and /Rotate are exact); the text layer is rebuilt
+  from a cached item list on zoom, so zooming no longer re-runs text
+  extraction in the worker
 
 ## Next
 
-- resize handles for annotations (dragging already moves them)
 - keyboard/focus pass against Firefox's a11y expectations
 - out of scope, matching the engine: dynamic XFA/FormCalc, 3D/PRC, OCR, a full
   annotation-editor UI and a dedicated print pipeline

@@ -358,6 +358,18 @@ body { display: flex; flex-direction: column; }
   pointer-events: none;
 }
 
+.annotation-layer .annot-box .annot-resize {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  background: var(--panel);
+  cursor: nwse-resize;
+}
+
 .annotation-layer .annot-box.dragging {
   cursor: grabbing;
   opacity: 0.7;
