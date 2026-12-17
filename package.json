@@ -6,7 +6,7 @@
   "description": "A browser PDF reader on top of the torcular wasm engine",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:wasm": "node scripts/build-wasm.mjs --features xfa",
     "check": "node --check src/app.js && node --check src/worker.js && node --check scripts/dev.mjs && node --check scripts/build-wasm.mjs && node --check scripts/smoke.mjs",
     "smoke": "node scripts/smoke.mjs"
   },

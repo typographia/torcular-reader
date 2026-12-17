@@ -36,6 +36,8 @@ const ui = {
   signatures: document.getElementById('signatures'),
   toggleNotes: document.getElementById('toggle-notes'),
   toggleSignatures: document.getElementById('toggle-signatures'),
+  xfa: document.getElementById('xfa'),
+  toggleXfa: document.getElementById('toggle-xfa'),
   inkToggle: document.getElementById('ink-toggle'),
   selectionMenu: document.getElementById('selection-menu'),
   redactToggle: document.getElementById('redact-toggle'),
@@ -60,6 +62,10 @@ const ui = {
 };
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+worker.addEventListener('error', (event) => {
+  setStatus('worker error: ' + (event.message || 'failed to start'));
+});
+worker.addEventListener('messageerror', () => setStatus('worker message error'));
 
 const state = {
   id: 0,
@@ -84,6 +90,7 @@ const state = {
   pendingAnnotate: null,
   reopenTo: 1,
   signatures: [],
+  xfa: null,
   annotations: [],
   links: new Map(),
   saveKind: 'form',
@@ -146,6 +153,17 @@ worker.addEventListener('message', (event) => {
         renderSignatures();
       }
       break;
+    case 'xfa':
+      if (message.id === state.id) {
+        state.xfa = {
+          kind: message.kind || null,
+          packets: message.packets || [],
+          values: message.values || [],
+          pageCount: message.pageCount ?? null,
+        };
+        renderXfa();
+      }
+      break;
     case 'xfdf':
       if (message.id === state.id) {
         state.lastXfdf = message.xml;
@@ -198,6 +216,7 @@ function onReady(message) {
   // The range reader path does not verify signatures in its ready message;
   // ask explicitly so the panel is correct for ranged documents too.
   post({ type: 'signatures', id: state.id });
+  post({ type: 'xfa', id: state.id });
   ui.count.textContent = String(message.pages);
   ui.page.max = String(message.pages);
   ui.page.value = '1';
@@ -1431,6 +1450,7 @@ bindPanel(ui.toggleOutline, ui.outline);
 bindPanel(ui.toggleThumbs, ui.thumbs);
 bindPanel(ui.toggleNotes, ui.notes);
 bindPanel(ui.toggleSignatures, ui.signatures);
+bindPanel(ui.toggleXfa, ui.xfa);
 if (state.signatures.length) {
   ui.signatures.hidden = false;
   syncSidebar();
@@ -1924,6 +1944,39 @@ ui.viewer.addEventListener('pointerup', (event) => {
   };
   openAnnotationCreator(type, pageIndex);
 });
+// ---------------------------------------------------------------------- xfa
+
+function renderXfa() {
+  ui.xfa.replaceChildren();
+  const xfa = state.xfa;
+  if (!xfa || !xfa.kind) {
+    ui.xfa.innerHTML = '<p class="muted">No XFA in this document.</p>';
+    return;
+  }
+  const head = document.createElement('p');
+  const pages = xfa.pageCount ? ' - ' + xfa.pageCount + ' logical page(s)' : '';
+  head.textContent = xfa.kind + ' XFA' + pages;
+  ui.xfa.append(head);
+  for (const packet of xfa.packets) {
+    const row = document.createElement('button');
+    row.className = 'row';
+    row.textContent = packet.name + ' (' + packet.bytes + ' bytes)';
+    row.title = 'Packet XML is available through xfa_packet()';
+    ui.xfa.append(row);
+  }
+  if (xfa.values.length) {
+    const title = document.createElement('p');
+    title.className = 'muted';
+    title.textContent = 'Dataset values';
+    ui.xfa.append(title);
+    for (const value of xfa.values.slice(0, 40)) {
+      const row = document.createElement('div');
+      row.className = 'row static';
+      row.textContent = value.path + ' = ' + value.value;
+      ui.xfa.append(row);
+    }
+  }
+}
 window.__reader = {
   report: () => ({
     pages: state.pages,
@@ -1935,6 +1988,9 @@ window.__reader = {
     signatures: state.signatures.length,
     signatureStatus: state.signatures.map((s) => s.status),
     annotations: state.annotations.length,
+    xfaKind: state.xfa ? state.xfa.kind : null,
+    xfaPackets: state.xfa ? state.xfa.packets.length : 0,
+    xfaValues: state.xfa ? state.xfa.values.length : 0,
     annotationDetails: state.annotations.map((annotation) => ({
       id: annotation.id,
       subtype: annotation.subtype,

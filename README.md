@@ -36,7 +36,7 @@ vendor/torcular-web            git submodule: the engine crate, its worker and t
 
 ```sh
 git submodule update --init --recursive
-npm run build:wasm -- --workspace ../torcular    # needs wasm-bindgen-cli on PATH
+npm run build:wasm -- --workspace ../torcular    # needs wasm-bindgen-cli on PATH (passes --features xfa)
 npm run dev                                      # http://localhost:8080/
 npm run smoke -- --url 'http://localhost:8080/?file=samples/tricky.pdf'
 ```
@@ -78,6 +78,10 @@ engine's own demo load the same artefact.
   import reuses the same reopen-for-editing path as Save
 - print through the browser sheet, per-page thumbnails on demand, and an
   overlay layer for link annotations
+- XFA (optional `xfa` wasm feature): the sidebar lists the packets, the
+  static dataset values and the logical page count of a dynamic template;
+  field/XFA scripts run in the browser's own JS realm through the worker's
+  host provider (no embedded QuickJS)
 - drag an annotation box to move it (one edit with the new rect); the text
   layer is rebuilt from a cached item list on zoom, so zooming no longer
   re-runs text extraction in the worker

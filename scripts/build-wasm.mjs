@@ -21,6 +21,7 @@ function arg(name, fallback) {
 const workspace = resolve(repo, arg('workspace', '../torcular'));
 const outDir = resolve(repo, arg('out', 'vendor/torcular-web/examples/pkg'));
 const target = 'wasm32-unknown-unknown';
+const features = arg('features', '');
 
 if (!existsSync(join(workspace, 'Cargo.toml'))) {
   console.error(`no Cargo.toml at ${workspace}; pass --workspace <torcular checkout>`);
@@ -33,7 +34,17 @@ if (spawnSync('wasm-bindgen', ['--version'], { stdio: 'ignore' }).status !== 0) 
 
 const cargo = spawnSync(
   'cargo',
-  ['build', '--release', '--target', target, '-p', 'torcular-web', '--manifest-path', join(workspace, 'Cargo.toml')],
+  [
+    'build',
+    '--release',
+    '--target',
+    target,
+    '-p',
+    'torcular-web',
+    '--manifest-path',
+    join(workspace, 'Cargo.toml'),
+    ...(features ? ['--features', features] : []),
+  ],
   { stdio: 'inherit' },
 );
 if (cargo.status !== 0) {
