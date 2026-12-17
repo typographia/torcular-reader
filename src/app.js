@@ -372,6 +372,12 @@ function renderPage(index) {
   const ratio = window.devicePixelRatio || 1;
   const dpi = Math.round(BASE_DPI * state.zoom * ratio);
   const message = { type: 'render', id: state.id, page: index + 1, dpi };
+  // ?renderer=webgpu|webgl|canvas2d pins the backend (diagnostics and the
+  // engine demo share the same parameter).
+  const pinned = new URLSearchParams(location.search).get('renderer');
+  if (pinned) {
+    message.renderer = pinned;
+  }
   const transfer = [];
   if (!entry.offscreen) {
     // The worker owns the bitmap; transferring control keeps the DOM canvas
