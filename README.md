@@ -78,13 +78,13 @@ engine's own demo load the same artefact.
   import reuses the same reopen-for-editing path as Save
 - print through the browser sheet, per-page thumbnails on demand, and an
   overlay layer for link annotations
+- drag an annotation box to move it (one edit with the new rect); the text
+  layer is rebuilt from a cached item list on zoom, so zooming no longer
+  re-runs text extraction in the worker
 
 ## Next
 
-- copy the current text selection to the clipboard (the text layer already
-  carries the geometry; the clipboard plumbing is missing)
-- squiggly in the markup menu (the engine already accepts it through
-  `add_markup`)
+- resize handles for annotations (dragging already moves them)
 - keyboard/focus pass against Firefox's a11y expectations
 - out of scope, matching the engine: dynamic XFA/FormCalc, 3D/PRC, OCR, a full
   annotation-editor UI and a dedicated print pipeline

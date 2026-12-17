@@ -94,6 +94,8 @@ const state = {
   redactDrag: null,
   annotationTool: null,
   annotDrag: null,
+  annotMove: null,
+  textItems: new Map(),
   editTarget: null,
   createDraft: null,
   metadata: null,
@@ -251,6 +253,8 @@ function resetViewer() {
   state.annotations = [];
   state.editTarget = null;
   state.annotDrag = null;
+  state.annotMove = null;
+  state.textItems.clear();
   state.signatures = [];
   state.thumbnails.clear();
   ui.pages.replaceChildren();
@@ -395,6 +399,22 @@ function onRendered(message) {
 
 // ---------------------------------------------------------------- text layer
 
+/// Rebuild a page's text layer from the cached item list, so zooming does not
+/// re-run text extraction in the worker.
+function rebuildTextLayer(index) {
+  const entry = state.entries[index];
+  const cached = state.textItems.get(index + 1);
+  if (!entry || !cached) {
+    return false;
+  }
+  entry.textLayer.replaceChildren();
+  if (cached.items.length) {
+    buildTextLayer(entry.textLayer, entry.canvas, cached.items, cached.width, cached.height);
+  }
+  entry.textBuilt = true;
+  return true;
+}
+
 function onPageText(message) {
   if (message.id !== state.id) {
     return;
@@ -403,10 +423,12 @@ function onPageText(message) {
   if (!entry) {
     return;
   }
-  entry.textLayer.replaceChildren();
-  if (message.items?.length) {
-    buildTextLayer(entry.textLayer, entry.canvas, message.items, message.width, message.height);
-  }
+  state.textItems.set(message.page, {
+    items: message.items || [],
+    width: message.width,
+    height: message.height,
+  });
+  rebuildTextLayer(message.page - 1);
   paintHits(message.page - 1);
 }
 
@@ -658,6 +680,7 @@ const MARKUP_STYLE = {
   highlight: { color: [1, 0.85, 0], opacity: 0.4 },
   underline: { color: [0.86, 0.15, 0.15], opacity: 1 },
   strikeout: { color: [0.86, 0.15, 0.15], opacity: 1 },
+  squiggly: { color: [0.86, 0.15, 0.15], opacity: 1 },
 };
 
 function applyMarkup(subtype) {
@@ -709,6 +732,19 @@ function showSelectionMenu() {
 document.addEventListener('mouseup', () => setTimeout(showSelectionMenu, 0));
 document.addEventListener('selectionchange', () => setTimeout(showSelectionMenu, 0));
 ui.selectionMenu.addEventListener('click', (event) => {
+  const copy = event.target.closest('button[data-copy]');
+  if (copy) {
+    event.preventDefault();
+    const text = window.getSelection()?.toString() || '';
+    hideSelectionMenu();
+    if (text.trim()) {
+      navigator.clipboard?.writeText(text).then(
+        () => setStatus('copied selection'),
+        () => setStatus('clipboard unavailable'),
+      );
+    }
+    return;
+  }
   const button = event.target.closest('button[data-mark]');
   if (!button) {
     return;
@@ -1312,7 +1348,9 @@ function setZoom(zoom) {
     entry.el.style.height = `${height}px`;
     // The canvas bitmap belongs to the worker's OffscreenCanvas after the
     // first transfer, so only the CSS box changes here.
-    entry.textBuilt = false;
+    if (!rebuildTextLayer(index)) {
+      entry.textBuilt = false;
+    }
     paintLinks(index);
     paintRedactionBoxes(index);
     paintAnnotations(index);
@@ -1518,14 +1556,103 @@ function paintAnnotations(pageIndex) {
     box.style.width = `${annotation.rect.width * scaleX}px`;
     box.style.height = `${annotation.rect.height * scaleY}px`;
     box.title = `${annotation.subtype}${annotation.contents ? `: ${annotation.contents}` : ''}`;
+    box.tabIndex = 0;
+    box.setAttribute('role', 'button');
+    box.setAttribute('aria-label', box.title);
+    box.addEventListener('pointerdown', (event) => beginAnnotationDrag(event, order));
+    box.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        openAnnotationEditor(order);
+      }
+    });
     box.addEventListener('click', (event) => {
       event.stopPropagation();
+      if (state.annotMoved) {
+        state.annotMoved = false;
+        return;
+      }
       openAnnotationEditor(order);
     });
     layer.append(box);
   }
 }
 
+/// Drag a placed annotation to move it.  Movement below the threshold stays a
+/// click (the click handler opens the editor); a real move sends one edit with
+/// the new user-space rect.
+function beginAnnotationDrag(event, order) {
+  const annotation = state.annotations[order];
+  if (
+    state.annotationTool ||
+    !annotation ||
+    !annotation.rect ||
+    !annotation.id ||
+    annotation.subtype === 'Widget'
+  ) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const pageIndex = annotation.page - 1;
+  const [x, y] = displayPoint(pageIndex, event.clientX, event.clientY);
+  state.annotMove = {
+    order,
+    pageIndex,
+    start: [x, y],
+    rect: annotation.rect,
+    moved: false,
+    box: event.currentTarget,
+  };
+  event.currentTarget.classList.add('dragging');
+  try {
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  } catch {
+    // Synthetic pointers (tests) have no capture target.
+  }
+}
+
+ui.viewer.addEventListener('pointermove', (event) => {
+  const move = state.annotMove;
+  if (!move) {
+    return;
+  }
+  const [x, y] = displayPoint(move.pageIndex, event.clientX, event.clientY);
+  const dx = x - move.start[0];
+  const dy = y - move.start[1];
+  if (!move.moved && Math.abs(dx) <= 2 && Math.abs(dy) <= 2) {
+    return;
+  }
+  move.moved = true;
+  const [pointWidth, pointHeight] = state.pointSizes[move.pageIndex] || [612, 792];
+  const [cssWidth, cssHeight] = pageCssSize(move.pageIndex);
+  move.box.style.left = `${((move.rect.left + dx) / pointWidth) * cssWidth}px`;
+  move.box.style.top = `${((move.rect.top + dy) / pointHeight) * cssHeight}px`;
+});
+
+ui.viewer.addEventListener('pointerup', () => {
+  const move = state.annotMove;
+  if (!move) {
+    return;
+  }
+  state.annotMove = null;
+  move.box.classList.remove('dragging');
+  if (!move.moved) {
+    return;
+  }
+  const [pointWidth, pointHeight] = state.pointSizes[move.pageIndex] || [612, 792];
+  const [cssWidth, cssHeight] = pageCssSize(move.pageIndex);
+  const left = (parseFloat(move.box.style.left) / cssWidth) * pointWidth;
+  const top = (parseFloat(move.box.style.top) / cssHeight) * pointHeight;
+  const [userLeft, userBottom] = userPoint(move.pageIndex, left, top + move.rect.height);
+  const [userRight, userTop] = userPoint(move.pageIndex, left + move.rect.width, top);
+  state.annotMoved = true;
+  const annotation = state.annotations[move.order];
+  sendAnnotationSpec(
+    { edits: [{ id: annotation.id, rect: [userLeft, userBottom, userRight, userTop] }] },
+    'moving annotation...',
+  );
+});
 function rgbHex(color) {
   if (!Array.isArray(color)) {
     return '#ff3b30';
@@ -1825,6 +1952,14 @@ window.__reader = {
   annotationList: () => state.annotations.map((annotation) => ({ ...annotation })),
   setAnnotationTool,
   openAnnotationEditor,
+  debug: () => ({
+    zoom: state.zoom,
+    cachedPages: [...state.textItems.keys()],
+    textBuilt: state.entries.map((entry) => entry.textBuilt),
+    canvasSize: state.entries.map((entry) => [entry.canvas.clientWidth, entry.canvas.clientHeight]),
+    textChildren: state.entries.map((entry) => entry.textLayer.childElementCount),
+    annotMove: state.annotMove ? { moved: state.annotMove.moved } : null,
+  }),
   redact: (rows) => sendEdit({ type: 'redact', regions: rows, fromAnnotations: false, incremental: false }, 'redact'),
   metadata: (edits) => sendEdit({ type: 'metadata-set', edits, syncXmp: true, incremental: true }, 'metadata'),
   addInk: (page, strokes) => sendAnnotate({ type: 'ink', page, strokes, color: [0.86, 0.15, 0.15], borderWidth: 2, incremental: true }),
