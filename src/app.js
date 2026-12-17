@@ -264,6 +264,9 @@ function onSizes(message) {
   ]);
   buildPages();
   buildFormOverlays();
+  // Open at fit-width: the 125 % default cut the page on narrow windows,
+  // which reads as missing content.
+  fitWidth();
   observePages();
   focusPage(1);
 }
