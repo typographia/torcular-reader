@@ -20,6 +20,7 @@ const waitMs = Number(arg('wait', 8000));
 const act = arg('act', '');
 const actFile = arg('act-file', '');
 const saveBytes = arg('save-bytes', '');
+const screenshot = arg('screenshot', '');
 const extraArgs = args.reduce((all, value, index) => {
   if (value === '--chrome-arg' && args[index + 1]) {
     all.push(args[index + 1]);
@@ -152,6 +153,17 @@ try {
     returnByValue: true,
   });
   const state = JSON.parse(result.value);
+
+  if (screenshot) {
+    await cdp.send('Page.enable');
+    const shot = await cdp.send('Page.captureScreenshot', {
+      format: 'png',
+      captureBeyondViewport: true,
+    });
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(screenshot, Buffer.from(shot.data, 'base64'));
+    console.log(`screenshot -> ${screenshot}`);
+  }
 
   if (saveBytes) {
     const { result: encoded } = await cdp.send('Runtime.evaluate', {

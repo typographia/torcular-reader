@@ -307,6 +307,10 @@ body { display: flex; flex-direction: column; }
   gap: 2px;
   padding: 3px;
 }
+/* .floating.menu and .floating[hidden] have the same specificity, so the
+   later display:flex won and the selection menu stayed on screen, covering
+   the toolbar.  Keep hidden authoritative. */
+.floating.menu[hidden] { display: none; }
 
 .floating.menu button {
   font: inherit;
