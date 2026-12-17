@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="src/styles.css" />
   </head>
   <body>
-    <header class="toolbar">
+    <header class="toolbar" aria-label="Document toolbar">
       <button id="open" title="Open a PDF (Ctrl+O)">Open</button>
       <span class="sep"></span>
       <button id="prev" title="Previous page (PageUp)">‹</button>
@@ -22,7 +22,7 @@
       <button id="fit" title="Fit width">Fit</button>
       <span class="sep"></span>
       <input id="find" type="search" placeholder="Find in document" aria-label="Find" />
-      <span id="hits" class="muted"></span>
+      <span id="hits" class="muted" role="status" aria-live="polite"></span>
       <span class="sep"></span>
       <button id="toggle-outline" title="Contents">Contents</button>
       <button id="toggle-thumbs" title="Pages">Pages</button>
@@ -43,18 +43,18 @@
       <button id="print" title="Print (Ctrl+P)">Print</button>
       <span class="grow"></span>
       <span id="renderer" class="badge" title="Render path used by the engine">—</span>
-      <span id="status" class="muted"></span>
+      <span id="status" class="muted" role="status" aria-live="polite"></span>
     </header>
 
     <div class="body">
-      <aside id="sidebar" class="sidebar" hidden>
+      <aside id="sidebar" class="sidebar" aria-label="Side panels" hidden>
         <div id="outline" class="panel" hidden></div>
         <div id="thumbs" class="panel thumbs" hidden></div>
         <div id="notes" class="panel" hidden></div>
         <div id="signatures" class="panel" hidden></div>
         <div id="xfa" class="panel" hidden></div>
       </aside>
-      <main id="viewer" class="viewer" tabindex="0">
+      <main id="viewer" class="viewer" tabindex="0" aria-label="Document pages">
         <div id="empty" class="empty">
           <h1>Torcular Reader</h1>
           <p>Open a PDF, or drop one here.</p>
@@ -66,7 +66,7 @@
 
     <input id="file" type="file" accept="application/pdf,.pdf" hidden />
     <input id="xfdf-file" type="file" accept=".xfdf,application/vnd.adobe.xfdf" hidden />
-    <div id="selection-menu" class="floating menu" hidden>
+    <div id="selection-menu" class="floating menu" role="toolbar" aria-label="Selection actions" hidden>
       <button data-mark="highlight">Highlight</button>
       <button data-mark="underline">Underline</button>
       <button data-mark="strikeout">StrikeOut</button>
@@ -121,6 +121,7 @@
         </menu>
       </form>
     </dialog>
+    <div id="announce" class="sr-only" role="status" aria-live="polite"></div>
     <script type="module" src="src/app.js"></script>
   </body>
 </html>

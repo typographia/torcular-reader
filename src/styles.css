@@ -515,3 +515,34 @@ body { display: flex; flex-direction: column; }
   border-color: var(--accent);
   color: var(--accent);
 }
+/* Keyboard focus is always visible: the viewer used to suppress its outline
+   entirely, which left keyboard users with no focus indicator (WCAG 2.4.7).
+   focus-visible keeps mouse clicks clean while restoring the ring for Tab. */
+.viewer:focus-visible,
+.toolbar button:focus-visible,
+.toolbar input:focus-visible,
+.sidebar button:focus-visible,
+.menu button:focus-visible,
+dialog button:focus-visible,
+.annot-box:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.annot-box:focus-visible { outline-offset: 0; }
+
+/* Screen-reader-only live region (page changes, one-off announcements). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { scroll-behavior: auto !important; animation-duration: 0.01ms !important; }
+}

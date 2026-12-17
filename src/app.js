@@ -59,6 +59,7 @@ const ui = {
   xfdfFile: document.getElementById('xfdf-file'),
   renderer: document.getElementById('renderer'),
   status: document.getElementById('status'),
+  announce: document.getElementById('announce'),
 };
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -1297,9 +1298,19 @@ function buildOutline() {
 function markCurrentOutline() {
   for (const row of ui.outline.querySelectorAll('.row')) {
     row.classList.toggle('current', Number(row.dataset.page) === state.current);
+    if (Number(row.dataset.page) === state.current) {
+      row.setAttribute('aria-current', 'page');
+    } else {
+      row.removeAttribute('aria-current');
+    }
   }
   for (const thumb of ui.thumbs.querySelectorAll('button')) {
     thumb.classList.toggle('current', Number(thumb.dataset.page) === state.current);
+    if (Number(thumb.dataset.page) === state.current) {
+      thumb.setAttribute('aria-current', 'page');
+    } else {
+      thumb.removeAttribute('aria-current');
+    }
   }
 }
 
@@ -1327,6 +1338,7 @@ function onThumbnail(message) {
   const button = document.createElement('button');
   button.dataset.page = String(message.page);
   button.title = `Page ${message.page}`;
+  button.setAttribute('aria-label', `Page ${message.page}`);
   const canvas = document.createElement('canvas');
   canvas.width = message.width;
   canvas.height = message.height;
@@ -1340,6 +1352,11 @@ function onThumbnail(message) {
   button.addEventListener('click', () => focusPage(message.page));
   ui.thumbs.append(button);
   button.classList.toggle('current', Number(message.page) === state.current);
+  if (Number(message.page) === state.current) {
+    button.setAttribute('aria-current', 'page');
+  } else {
+    button.removeAttribute('aria-current');
+  }
 }
 
 // --------------------------------------------------------------- navigation
@@ -1356,6 +1373,7 @@ function focusPage(page) {
   state.current = target;
   ui.page.value = String(target);
   markCurrentOutline();
+  announce(`Page ${target} of ${state.pages}`);
 }
 
 function setZoom(zoom) {
@@ -1489,6 +1507,13 @@ window.addEventListener('keydown', (event) => {
   } else if (meta && event.key === '-') {
     event.preventDefault();
     setZoom(state.zoom / 1.25);
+  } else if (meta && event.key.toLowerCase() === 's') {
+    event.preventDefault();
+    ui.saveForm?.click();
+  } else if (event.key === 'Escape' && !ui.selectionMenu.hidden) {
+    event.preventDefault();
+    hideSelectionMenu();
+    ui.viewer.focus();
   } else if (!typing && (event.key === 'PageDown' || event.key === 'ArrowRight' || event.key === 'j')) {
     event.preventDefault();
     focusPage(state.current + 1);
@@ -1507,6 +1532,44 @@ window.addEventListener('keydown', (event) => {
 function setStatus(text) {
   ui.status.textContent = text;
 }
+
+// Screen-reader announcements.  The visible status line is also a live
+// region, but page/zoom changes must not be lost among transient messages,
+// so deliberate navigation writes here (role=status, polite).
+function announce(text) {
+  if (!ui.announce) {
+    return;
+  }
+  ui.announce.textContent = '';
+  window.setTimeout(() => {
+    ui.announce.textContent = text;
+  }, 30);
+}
+
+// Icon-only controls carry a `title` but no accessible name; mirror the
+// title into aria-label and expose the shortcuts the handler implements.
+function enhanceA11y() {
+  for (const el of document.querySelectorAll('button[title], input[title]')) {
+    if (!el.getAttribute('aria-label')) {
+      el.setAttribute('aria-label', el.title);
+    }
+  }
+  const shortcuts = new Map([
+    [ui.open, 'Control+O'],
+    [ui.prev, 'PageUp ArrowLeft'],
+    [ui.next, 'PageDown ArrowRight'],
+    [ui.zoomIn, 'Control+='],
+    [ui.zoomOut, 'Control+-'],
+    [ui.find, 'Control+F'],
+    [ui.saveForm, 'Control+S'],
+    [ui.print, 'Control+P'],
+  ]);
+  for (const [el, keys] of shortcuts) {
+    el?.setAttribute('aria-keyshortcuts', keys);
+  }
+}
+
+enhanceA11y();
 
 ui.zoom.textContent = `${Math.round(state.zoom * 100)}%`;
 

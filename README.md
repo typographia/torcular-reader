@@ -87,10 +87,15 @@ engine's own demo load the same artefact.
   matrix so crop offsets and /Rotate are exact); the text layer is rebuilt
   from a cached item list on zoom, so zooming no longer re-runs text
   extraction in the worker
+- keyboard and screen-reader pass: visible :focus-visible rings (the viewer no
+  longer suppresses its outline), ARIA labels/shortcuts on every toolbar control,
+  live-region page announcements (Page N of M), ria-current on the outline
+  and thumbnails, Escape closes the selection menu, and Ctrl+S saves forms
 
 ## Next
 
-- keyboard/focus pass against Firefox's a11y expectations
+- deeper keyboard/focus pass against Firefox's a11y expectations (resize handle
+  keyboard operation, full menu semantics)
 - out of scope, matching the engine: dynamic XFA/FormCalc, 3D/PRC, OCR, a full
   annotation-editor UI and a dedicated print pipeline
 ## Licence
