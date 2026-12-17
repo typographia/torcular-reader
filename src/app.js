@@ -109,6 +109,7 @@ const state = {
   createDraft: null,
   metadata: null,
   afterReloadStatus: null,
+  annotPages: new Set(),
 };
 
 // ---------------------------------------------------------------- worker I/O
@@ -592,15 +593,11 @@ function onAnnotations(message) {
   if (message.id !== state.id) {
     return;
   }
-  const known = new Set(
-    state.annotations.map((item) => `${item.page}:${item.subtype}:${item.contents || ''}:${item.rect?.left}`),
-  );
+  // The engine is the source of truth for a page: replace that page's entries
+  // so a delete or move is reflected, then repaint only that page.
+  state.annotations = state.annotations.filter((item) => item.page !== message.page);
   for (const annotation of message.annotations || []) {
-    const key = `${message.page}:${annotation.subtype}:${annotation.contents || ''}:${annotation.rect?.left}`;
-    if (!known.has(key)) {
-      known.add(key);
-      state.annotations.push({ ...annotation, page: message.page });
-    }
+    state.annotations.push({ ...annotation, page: message.page });
   }
   paintAnnotations(message.page - 1);
   renderAnnotations();
@@ -1223,6 +1220,19 @@ function saveForm() {
   post({ type: 'save', id: state.id, assignments, incremental: true });
 }
 
+/// Re-request the annotations of the pages an `annotate-spec` touched.  The
+/// viewer keeps its pages, scroll position, zoom and text layers; only the
+/// annotation overlay and the sidebar list are rebuilt from the engine state.
+function refreshAnnotatedPages() {
+  const pages = state.annotPages.size ? [...state.annotPages] : [state.current];
+  state.annotPages = new Set();
+  for (const page of pages) {
+    if (page >= 1 && page <= state.pages) {
+      post({ type: 'annotations', id: state.id, page });
+    }
+  }
+}
+
 function onSaved(message) {
   state.lastBytes = message.bytes || null;
   state.savedBytes = message.bytes?.byteLength || 0;
@@ -1230,7 +1240,16 @@ function onSaved(message) {
   if (!message.bytes) {
     return;
   }
-  if (state.saveKind === 'annotate' || state.saveKind === 'redact' || state.saveKind === 'metadata') {
+  if (state.saveKind === 'annotate') {
+    // An annotation edit does not change the page raster or the pages
+    // themselves: swapping the whole document made the reader jump back to
+    // the top (the "page refreshed" report).  The worker already keeps the
+    // edited bytes, so only the overlay needs a refresh.
+    setStatus(`annotation saved ${Math.round(state.savedBytes / 1024)} KB`);
+    refreshAnnotatedPages();
+    return;
+  }
+  if (state.saveKind === 'redact' || state.saveKind === 'metadata') {
     // The engine returns new bytes; reload the viewer from them so the edit
     // is painted and the document stays editable.
     if (message.report) {
@@ -1845,6 +1864,18 @@ function openAnnotationCreator(type, pageIndex) {
 
 function sendAnnotationSpec(spec, status) {
   setStatus(status);
+  // Remember which pages to refresh after the engine applied the spec.
+  for (const entry of spec.annotations || []) {
+    state.annotPages.add(entry.page);
+  }
+  for (const id of spec.deletes || []) {
+    const annotation = state.annotations.find((item) => item.id === id);
+    state.annotPages.add(annotation?.page || state.current);
+  }
+  for (const edit of spec.edits || []) {
+    const annotation = state.annotations.find((item) => item.id === edit.id);
+    state.annotPages.add(annotation?.page || state.current);
+  }
   sendEdit({ type: 'annotate-spec', spec: JSON.stringify(spec), incremental: true }, 'annotate');
 }
 
